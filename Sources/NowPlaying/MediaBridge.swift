@@ -1,0 +1,1310 @@
+import AppKit
+import Foundation
+
+enum MediaSource: String, Sendable, Equatable, Hashable, CaseIterable {
+    case music = "Music"
+    case spotify = "Spotify"
+    case tv = "TV"
+    case vlc = "VLC"
+    case quickTime = "QuickTime"
+    case safari = "Safari"
+    case chrome = "Chrome"
+    case chromeCanary = "Chrome Canary"
+    case edge = "Edge"
+    case brave = "Brave"
+    case arc = "Arc"
+    case vivaldi = "Vivaldi"
+    case opera = "Opera"
+    case none = "None"
+
+    var isBrowser: Bool {
+        switch self {
+        case .safari, .chrome, .chromeCanary, .edge, .brave, .arc, .vivaldi, .opera: true
+        default: false
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .music: "music.note"
+        case .spotify: "waveform.circle"
+        case .tv: "tv"
+        case .vlc, .quickTime: "play.rectangle"
+        case .safari, .chrome, .chromeCanary, .edge, .brave, .arc, .vivaldi, .opera: "globe"
+        case .none: "speaker.slash"
+        }
+    }
+}
+
+struct LyricLine: Identifiable, Sendable, Equatable {
+    let id: Int
+    let time: Double?
+    let text: String
+}
+
+struct LiveQueueEntry: Identifiable, Sendable, Equatable {
+    let id: String
+    let title: String
+    let artist: String
+    let duration: Int
+    let playlistIndex: Int?
+}
+
+struct MediaSnapshot: Sendable {
+    let source: MediaSource
+    let trackID: String
+    let title: String
+    let artist: String
+    let album: String
+    let duration: Double
+    let elapsed: Double
+    let isPlaying: Bool
+    let isFavorited: Bool
+    let lyrics: [LyricLine]
+    let artworkData: Data?
+    let queue: [LiveQueueEntry]
+    let availableSources: [MediaSource]
+    let browserJSNeeded: String?
+    let capturedAt: Date
+}
+
+enum MediaCommand: Sendable {
+    case playPause(MediaSource)
+    case nextTrack(MediaSource)
+    case previousTrack(MediaSource)
+    case seek(MediaSource, Double)
+    case setFavorite(MediaSource, Bool)
+    case playPlaylistIndex(MediaSource, Int)
+}
+
+/// Executes macOS Apple Events queries, browser media inspection, playback commands,
+/// and artwork/lyrics lookups off the main thread so 120 Hz Portal animations never drop frames.
+final class MediaBridge: @unchecked Sendable {
+    private struct BrowserSpec {
+        let source: MediaSource
+        let bundleID: String
+        let appName: String
+        let isSafari: Bool
+    }
+
+    private struct BrowserTabRef {
+        let spec: BrowserSpec
+        let windowIndex: Int
+        let tabIndex: Int
+        let jsAvailable: Bool
+    }
+
+    private static let browsers: [BrowserSpec] = [
+        BrowserSpec(source: .chrome, bundleID: "com.google.Chrome", appName: "Google Chrome", isSafari: false),
+        BrowserSpec(source: .chromeCanary, bundleID: "com.google.Chrome.canary", appName: "Google Chrome Canary", isSafari: false),
+        BrowserSpec(source: .safari, bundleID: "com.apple.Safari", appName: "Safari", isSafari: true),
+        BrowserSpec(source: .edge, bundleID: "com.microsoft.edgemac", appName: "Microsoft Edge", isSafari: false),
+        BrowserSpec(source: .brave, bundleID: "com.brave.Browser", appName: "Brave Browser", isSafari: false),
+        BrowserSpec(source: .arc, bundleID: "company.thebrowser.Browser", appName: "Arc", isSafari: false),
+        BrowserSpec(source: .vivaldi, bundleID: "com.vivaldi.Vivaldi", appName: "Vivaldi", isSafari: false),
+        BrowserSpec(source: .opera, bundleID: "com.operasoftware.Opera", appName: "Opera", isSafari: false),
+    ]
+
+    private static let mediaHostKeywords = [
+        "youtube.com/watch",
+        "youtube.com/shorts",
+        "music.youtube.com",
+        "youtu.be/",
+        "open.spotify.com",
+        "soundcloud.com/",
+        "music.apple.com",
+        "zingmp3.vn",
+        "nhaccuatui.com",
+        "twitch.tv/",
+        "vimeo.com/",
+        "bilibili.com/video",
+        "netflix.com/watch",
+        "bandcamp.com/",
+        "mixcloud.com/",
+        "listen.tidal.com",
+        "deezer.com/",
+    ]
+
+    private let queue = DispatchQueue(label: "com.cngtnn.nowplaying.mediaBridge", qos: .userInitiated)
+    private var artworkCache: [String: Data] = [:]
+    private var artworkAttempts: [String: Int] = [:]
+    private var lyricsCache: [String: [LyricLine]] = [:]
+    private var lyricsAttempted: Set<String> = []
+    private var cachedQueueKey = ""
+    private var cachedQueue: [LiveQueueEntry] = []
+    private var browserJSDisabled: Set<MediaSource> = []
+    private var activeBrowserTabs: [MediaSource: BrowserTabRef] = [:]
+    private(set) var lastError: String?
+
+    func fetchSnapshot(
+        config: MediaBridgeConfig = MediaBridgeConfig(
+            syncMusic: true,
+            syncSpotify: true,
+            syncBrowsers: true,
+            syncOtherPlayers: true,
+            fetchCatalogArtwork: true,
+            fetchOnlineLyrics: true,
+            preferredSource: nil
+        )
+    ) async -> MediaSnapshot? {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                let result = self.queryActiveSourceSync(config: config)
+                continuation.resume(returning: result)
+            }
+        }
+    }
+
+    func clearCache() async {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                self.artworkCache.removeAll()
+                self.artworkAttempts.removeAll()
+                self.lyricsCache.removeAll()
+                self.lyricsAttempted.removeAll()
+                self.cachedQueueKey = ""
+                self.cachedQueue.removeAll()
+                self.browserJSDisabled.removeAll()
+                continuation.resume()
+            }
+        }
+    }
+
+    func send(_ command: MediaCommand) async {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                self.executeCommandSync(command)
+                continuation.resume()
+            }
+        }
+    }
+
+    // MARK: - Multi-source orchestration
+
+    private func isRunning(bundleID: String) -> Bool {
+        !NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty
+    }
+
+    private func queryActiveSourceSync(config: MediaBridgeConfig) -> MediaSnapshot? {
+        var candidates: [MediaSnapshot] = []
+
+        if config.syncMusic && isRunning(bundleID: "com.apple.Music"),
+           let music = queryMusicSync(config: config) {
+            candidates.append(music)
+        }
+        if config.syncSpotify && isRunning(bundleID: "com.spotify.client"),
+           let spotify = querySpotifySync(config: config) {
+            candidates.append(spotify)
+        }
+        if config.syncOtherPlayers {
+            if isRunning(bundleID: "com.apple.TV"), let tv = queryTVSync(config: config) {
+                candidates.append(tv)
+            }
+            if isRunning(bundleID: "org.videolan.vlc"), let vlc = queryVLCSync(config: config) {
+                candidates.append(vlc)
+            }
+            if isRunning(bundleID: "com.apple.QuickTimePlayerX"), let qt = queryQuickTimeSync() {
+                candidates.append(qt)
+            }
+        }
+        if config.syncBrowsers {
+            for spec in Self.browsers where isRunning(bundleID: spec.bundleID) {
+                if let browserSnap = queryBrowserSync(spec: spec, config: config) {
+                    candidates.append(browserSnap)
+                }
+            }
+        }
+
+        guard !candidates.isEmpty else { return nil }
+        let sources = candidates.map(\.source)
+
+        // Choose winner:
+        // 1. User's pinned preferredSource (if currently active)
+        // 2. Actively playing native player or Tier-A browser tab
+        // 3. Browser media tab (e.g. YouTube open when native players are paused)
+        // 4. First available paused player
+        let chosen: MediaSnapshot
+        if let preferred = config.preferredSource,
+           let match = candidates.first(where: { $0.source == preferred }) {
+            chosen = match
+        } else if let playingNative = candidates.first(where: { $0.isPlaying && !$0.source.isBrowser }) {
+            chosen = playingNative
+        } else if let playingBrowser = candidates.first(where: { $0.isPlaying && $0.source.isBrowser }) {
+            chosen = playingBrowser
+        } else if let anyBrowser = candidates.first(where: { $0.source.isBrowser }) {
+            chosen = anyBrowser
+        } else {
+            chosen = candidates[0]
+        }
+
+        return MediaSnapshot(
+            source: chosen.source,
+            trackID: chosen.trackID,
+            title: chosen.title,
+            artist: chosen.artist,
+            album: chosen.album,
+            duration: chosen.duration,
+            elapsed: chosen.elapsed,
+            isPlaying: chosen.isPlaying,
+            isFavorited: chosen.isFavorited,
+            lyrics: chosen.lyrics,
+            artworkData: chosen.artworkData,
+            queue: chosen.queue,
+            availableSources: sources,
+            browserJSNeeded: chosen.browserJSNeeded,
+            capturedAt: chosen.capturedAt
+        )
+    }
+
+    private func runScript(_ source: String) -> NSAppleEventDescriptor? {
+        guard let script = NSAppleScript(source: source) else { return nil }
+        var error: NSDictionary?
+        let result = script.executeAndReturnError(&error)
+        if let error {
+            lastError = "\(error)"
+            return nil
+        }
+        return result
+    }
+
+    private func runScriptWithError(_ source: String) -> (NSAppleEventDescriptor?, String?) {
+        guard let script = NSAppleScript(source: source) else { return (nil, "compile failed") }
+        var error: NSDictionary?
+        let result = script.executeAndReturnError(&error)
+        if let error {
+            let msg = (error[NSAppleScript.errorMessage] as? String) ?? "\(error)"
+            lastError = msg
+            return (nil, msg)
+        }
+        return (result, nil)
+    }
+
+    // MARK: - Apple Music
+
+    private func queryMusicSync(config: MediaBridgeConfig) -> MediaSnapshot? {
+        let source = """
+        tell application "Music"
+            set pState to (player state as string)
+            if pState is "stopped" then return ""
+            set sep to character id 31
+            set tr to current track
+            set tid to ""
+            try
+                set tid to (persistent ID of tr as string)
+            on error
+                set tid to (name of tr & "|" & artist of tr)
+            end try
+            set nm to name of tr
+            set ar to artist of tr
+            set al to album of tr
+            set dur to duration of tr
+            set pos to player position
+            set fav to false
+            try
+                set fav to favorited of tr
+            end try
+            return pState & sep & tid & sep & nm & sep & ar & sep & al & sep & (dur as string) & sep & (pos as string) & sep & (fav as string)
+        end tell
+        """
+        guard let raw = runScript(source)?.stringValue, !raw.isEmpty else { return nil }
+        let parts = raw.components(separatedBy: "\u{1F}")
+        guard parts.count >= 8 else { return nil }
+
+        let stateStr = parts[0].lowercased()
+        let trackID = "music:" + parts[1]
+        let title = parts[2]
+        let artist = parts[3]
+        let album = parts[4]
+        let duration = max(1, Double(parts[5].replacingOccurrences(of: ",", with: ".")) ?? 1)
+        let elapsed = max(0, min(duration, Double(parts[6].replacingOccurrences(of: ",", with: ".")) ?? 0))
+        let isFavorited = parts[7].lowercased() == "true"
+        let isPlaying = stateStr == "playing"
+
+        ensureArtwork(trackID: trackID, title: title, artist: artist, album: album, config: config) {
+            fetchMusicArtworkSync()
+        }
+        ensureLyrics(trackID: trackID, title: title, artist: artist, album: album, duration: duration, config: config) {
+            fetchMusicLyricsSync()
+        }
+
+        if cachedQueueKey != trackID {
+            cachedQueueKey = trackID
+            cachedQueue = fetchMusicQueueSync()
+        }
+
+        return MediaSnapshot(
+            source: .music,
+            trackID: trackID,
+            title: title,
+            artist: artist,
+            album: album,
+            duration: duration,
+            elapsed: elapsed,
+            isPlaying: isPlaying,
+            isFavorited: isFavorited,
+            lyrics: lyricsCache[trackID] ?? [],
+            artworkData: artworkCache[trackID],
+            queue: cachedQueue,
+            availableSources: [.music],
+            browserJSNeeded: nil,
+            capturedAt: Date()
+        )
+    }
+
+    private func fetchMusicArtworkSync() -> Data? {
+        let source = """
+        tell application "Music"
+            if (count of artworks of current track) > 0 then
+                return raw data of artwork 1 of current track
+            end if
+        end tell
+        """
+        guard let desc = runScript(source) else { return nil }
+        let data = desc.data
+        guard !data.isEmpty, NSImage(data: data) != nil else { return nil }
+        return data
+    }
+
+    private func fetchMusicLyricsSync() -> [LyricLine] {
+        let source = """
+        tell application "Music"
+            try
+                return lyrics of current track
+            on error
+                return ""
+            end try
+        end tell
+        """
+        guard let text = runScript(source)?.stringValue, !text.isEmpty else { return [] }
+        return Self.parseLyrics(text)
+    }
+
+    private func fetchMusicQueueSync() -> [LiveQueueEntry] {
+        let source = """
+        tell application "Music"
+            set out to ""
+            set fieldSep to character id 31
+            set rowSep to character id 30
+            try
+                set pl to current playlist
+                set totalCount to count of tracks of pl
+                if totalCount is 0 then return ""
+                set curIdx to 1
+                try
+                    set curIdx to index of current track
+                end try
+                set startIdx to curIdx
+                if startIdx < 1 then set startIdx to 1
+                set endIdx to startIdx + 11
+                if endIdx > totalCount then set endIdx to totalCount
+                repeat with i from startIdx to endIdx
+                    set t to track i of pl
+                    set tid to ""
+                    try
+                        set tid to (persistent ID of t as string)
+                    on error
+                        set tid to (i as string)
+                    end try
+                    set row to tid & fieldSep & (name of t) & fieldSep & (artist of t) & fieldSep & ((duration of t) as string) & fieldSep & (i as string)
+                    if out is "" then
+                        set out to row
+                    else
+                        set out to out & rowSep & row
+                    end if
+                end repeat
+            end try
+            return out
+        end tell
+        """
+        guard let raw = runScript(source)?.stringValue, !raw.isEmpty else { return [] }
+        return raw.components(separatedBy: "\u{1E}").compactMap { row in
+            let cols = row.components(separatedBy: "\u{1F}")
+            guard cols.count >= 5 else { return nil }
+            let dur = Int((Double(cols[3].replacingOccurrences(of: ",", with: ".")) ?? 0).rounded())
+            return LiveQueueEntry(
+                id: "music:" + cols[0],
+                title: cols[1],
+                artist: cols[2],
+                duration: max(0, dur),
+                playlistIndex: Int(cols[4])
+            )
+        }
+    }
+
+    // MARK: - Spotify
+
+    private func querySpotifySync(config: MediaBridgeConfig) -> MediaSnapshot? {
+        let source = """
+        tell application "Spotify"
+            set pState to (player state as string)
+            if pState is "stopped" then return ""
+            set sep to character id 31
+            set tr to current track
+            set tid to id of tr
+            set nm to name of tr
+            set ar to artist of tr
+            set al to album of tr
+            set dur to duration of tr
+            set pos to player position
+            set artUrl to artwork url of tr
+            return pState & sep & tid & sep & nm & sep & ar & sep & al & sep & (dur as string) & sep & (pos as string) & sep & artUrl
+        end tell
+        """
+        guard let raw = runScript(source)?.stringValue, !raw.isEmpty else { return nil }
+        let parts = raw.components(separatedBy: "\u{1F}")
+        guard parts.count >= 8 else { return nil }
+
+        let stateStr = parts[0].lowercased()
+        let trackID = "spotify:" + parts[1]
+        let title = parts[2]
+        let artist = parts[3]
+        let album = parts[4]
+        let rawDur = Double(parts[5].replacingOccurrences(of: ",", with: ".")) ?? 1000
+        let duration = max(1, rawDur > 10000 ? rawDur / 1000.0 : rawDur)
+        let elapsed = max(0, min(duration, Double(parts[6].replacingOccurrences(of: ",", with: ".")) ?? 0))
+        let artworkURLString = parts[7]
+        let isPlaying = stateStr == "playing"
+
+        ensureArtwork(trackID: trackID, title: title, artist: artist, album: album, config: config) {
+            fetchURLDataSync(artworkURLString)
+        }
+        ensureLyrics(trackID: trackID, title: title, artist: artist, album: album, duration: duration, config: config) {
+            []
+        }
+
+        return MediaSnapshot(
+            source: .spotify,
+            trackID: trackID,
+            title: title,
+            artist: artist,
+            album: album,
+            duration: duration,
+            elapsed: elapsed,
+            isPlaying: isPlaying,
+            isFavorited: false,
+            lyrics: lyricsCache[trackID] ?? [],
+            artworkData: artworkCache[trackID],
+            queue: [],
+            availableSources: [.spotify],
+            browserJSNeeded: nil,
+            capturedAt: Date()
+        )
+    }
+
+    // MARK: - Apple TV / VLC / QuickTime Player
+
+    private func queryTVSync(config: MediaBridgeConfig) -> MediaSnapshot? {
+        let source = """
+        tell application "TV"
+            set pState to (player state as string)
+            if pState is "stopped" then return ""
+            set sep to character id 31
+            set tr to current track
+            set nm to name of tr
+            set ar to ""
+            try
+                set ar to show of tr
+            end try
+            if ar is "" then
+                try
+                    set ar to artist of tr
+                end try
+            end if
+            set dur to duration of tr
+            set pos to player position
+            return pState & sep & nm & sep & ar & sep & (dur as string) & sep & (pos as string)
+        end tell
+        """
+        guard let raw = runScript(source)?.stringValue, !raw.isEmpty else { return nil }
+        let parts = raw.components(separatedBy: "\u{1F}")
+        guard parts.count >= 5 else { return nil }
+        let title = parts[1]
+        let artist = parts[2].isEmpty ? "Apple TV" : parts[2]
+        let duration = max(1, Double(parts[3].replacingOccurrences(of: ",", with: ".")) ?? 1)
+        let elapsed = max(0, min(duration, Double(parts[4].replacingOccurrences(of: ",", with: ".")) ?? 0))
+        let trackID = "tv:\(title)|\(artist)"
+        ensureArtwork(trackID: trackID, title: title, artist: artist, album: "", config: config) { nil }
+        return MediaSnapshot(
+            source: .tv,
+            trackID: trackID,
+            title: title,
+            artist: artist,
+            album: "",
+            duration: duration,
+            elapsed: elapsed,
+            isPlaying: parts[0].lowercased() == "playing",
+            isFavorited: false,
+            lyrics: [],
+            artworkData: artworkCache[trackID],
+            queue: [],
+            availableSources: [.tv],
+            browserJSNeeded: nil,
+            capturedAt: Date()
+        )
+    }
+
+    private func queryVLCSync(config: MediaBridgeConfig) -> MediaSnapshot? {
+        let source = """
+        tell application "VLC"
+            if (name of current item) is "" then return ""
+            set sep to character id 31
+            return (playing as string) & sep & (name of current item) & sep & ((duration of current item) as string) & sep & ((current time) as string)
+        end tell
+        """
+        guard let raw = runScript(source)?.stringValue, !raw.isEmpty else { return nil }
+        let parts = raw.components(separatedBy: "\u{1F}")
+        guard parts.count >= 4 else { return nil }
+        let rawName = parts[1]
+        let (title, artist) = Self.parseMediaTitle(rawName, fallbackArtist: "VLC")
+        let duration = max(1, Double(parts[2].replacingOccurrences(of: ",", with: ".")) ?? 1)
+        let elapsed = max(0, min(duration, Double(parts[3].replacingOccurrences(of: ",", with: ".")) ?? 0))
+        let trackID = "vlc:\(rawName)"
+        ensureArtwork(trackID: trackID, title: title, artist: artist, album: "", config: config) { nil }
+        ensureLyrics(trackID: trackID, title: title, artist: artist, album: "", duration: duration, config: config) { [] }
+        return MediaSnapshot(
+            source: .vlc,
+            trackID: trackID,
+            title: title,
+            artist: artist,
+            album: "",
+            duration: duration,
+            elapsed: elapsed,
+            isPlaying: parts[0].lowercased() == "true",
+            isFavorited: false,
+            lyrics: lyricsCache[trackID] ?? [],
+            artworkData: artworkCache[trackID],
+            queue: [],
+            availableSources: [.vlc],
+            browserJSNeeded: nil,
+            capturedAt: Date()
+        )
+    }
+
+    private func queryQuickTimeSync() -> MediaSnapshot? {
+        let source = """
+        tell application "QuickTime Player"
+            if (count of documents) is 0 then return ""
+            set sep to character id 31
+            set d to document 1
+            return (playing of d as string) & sep & (name of d) & sep & ((duration of d) as string) & sep & ((current time of d) as string)
+        end tell
+        """
+        guard let raw = runScript(source)?.stringValue, !raw.isEmpty else { return nil }
+        let parts = raw.components(separatedBy: "\u{1F}")
+        guard parts.count >= 4 else { return nil }
+        let duration = max(1, Double(parts[2].replacingOccurrences(of: ",", with: ".")) ?? 1)
+        let elapsed = max(0, min(duration, Double(parts[3].replacingOccurrences(of: ",", with: ".")) ?? 0))
+        return MediaSnapshot(
+            source: .quickTime,
+            trackID: "qt:\(parts[1])",
+            title: parts[1],
+            artist: "QuickTime Player",
+            album: "",
+            duration: duration,
+            elapsed: elapsed,
+            isPlaying: parts[0].lowercased() == "true",
+            isFavorited: false,
+            lyrics: [],
+            artworkData: nil,
+            queue: [],
+            availableSources: [.quickTime],
+            browserJSNeeded: nil,
+            capturedAt: Date()
+        )
+    }
+
+    // MARK: - Web Browsers (Chrome, Chrome Canary, Safari, Edge, Brave, Arc, Vivaldi, Opera)
+
+    private func queryBrowserSync(spec: BrowserSpec, config: MediaBridgeConfig) -> MediaSnapshot? {
+        let tabListScript: String
+        if spec.isSafari {
+            tabListScript = """
+            tell application "\(spec.appName)"
+                set out to ""
+                set fSep to character id 31
+                set rSep to character id 30
+                set wIdx to 0
+                repeat with w in windows
+                    set wIdx to wIdx + 1
+                    set curTab to current tab of w
+                    set tIdx to 0
+                    repeat with t in tabs of w
+                        set tIdx to tIdx + 1
+                        set u to ""
+                        set ti to ""
+                        try
+                            set u to URL of t
+                            set ti to name of t
+                        end try
+                        set isAct to (t is curTab)
+                        if u is not "" then
+                            set row to (wIdx as string) & fSep & (tIdx as string) & fSep & (isAct as string) & fSep & ti & fSep & u
+                            if out is "" then
+                                set out to row
+                            else
+                                set out to out & rSep & row
+                            end if
+                        end if
+                    end repeat
+                end repeat
+                return out
+            end tell
+            """
+        } else {
+            tabListScript = """
+            tell application "\(spec.appName)"
+                set out to ""
+                set fSep to character id 31
+                set rSep to character id 30
+                set wIdx to 0
+                repeat with w in windows
+                    set wIdx to wIdx + 1
+                    set actIdx to active tab index of w
+                    set tIdx to 0
+                    repeat with t in tabs of w
+                        set tIdx to tIdx + 1
+                        set u to ""
+                        set ti to ""
+                        try
+                            set u to URL of t
+                            set ti to title of t
+                        end try
+                        set isAct to (tIdx is actIdx)
+                        if u is not "" then
+                            set row to (wIdx as string) & fSep & (tIdx as string) & fSep & (isAct as string) & fSep & ti & fSep & u
+                            if out is "" then
+                                set out to row
+                            else
+                                set out to out & rSep & row
+                            end if
+                        end if
+                    end repeat
+                end repeat
+                return out
+            end tell
+            """
+        }
+
+        guard let raw = runScript(tabListScript)?.stringValue, !raw.isEmpty else {
+            activeBrowserTabs.removeValue(forKey: spec.source)
+            return nil
+        }
+
+        struct CandidateTab {
+            let wIdx: Int
+            let tIdx: Int
+            let isActive: Bool
+            let title: String
+            let url: String
+        }
+
+        let tabs: [CandidateTab] = raw.components(separatedBy: "\u{1E}").compactMap { row in
+            let cols = row.components(separatedBy: "\u{1F}")
+            guard cols.count >= 5, let w = Int(cols[0]), let t = Int(cols[1]) else { return nil }
+            let url = cols[4]
+            let lower = url.lowercased()
+            guard Self.mediaHostKeywords.contains(where: { lower.contains($0) }) else { return nil }
+            return CandidateTab(wIdx: w, tIdx: t, isActive: cols[2].lowercased() == "true", title: cols[3], url: url)
+        }
+
+        guard !tabs.isEmpty else {
+            activeBrowserTabs.removeValue(forKey: spec.source)
+            return nil
+        }
+
+        // Prioritize active tab in window 1, then any active tab, then remaining media tabs.
+        let orderedTabs = tabs.sorted { a, b in
+            if a.isActive != b.isActive { return a.isActive }
+            return a.wIdx < b.wIdx
+        }
+
+        // Tier A: Try live DOM + navigator.mediaSession via JavaScript if not blocked.
+        if !browserJSDisabled.contains(spec.source) {
+            var bestFallback: (CandidateTab, [String: Any])?
+            for tab in orderedTabs.prefix(4) {
+                if let dom = inspectBrowserTabJS(spec: spec, wIdx: tab.wIdx, tIdx: tab.tIdx) {
+                    let isPlaying = (dom["playing"] as? Bool) == true
+                    if isPlaying {
+                        return buildBrowserSnapshot(spec: spec, tab: (tab.wIdx, tab.tIdx, tab.title, tab.url), dom: dom, config: config)
+                    }
+                    if bestFallback == nil { bestFallback = (tab, dom) }
+                } else if browserJSDisabled.contains(spec.source) {
+                    break
+                }
+            }
+            if let (tab, dom) = bestFallback {
+                return buildBrowserSnapshot(spec: spec, tab: (tab.wIdx, tab.tIdx, tab.title, tab.url), dom: dom, config: config)
+            }
+        }
+
+        // Tier B: Tab Title + URL fallback (works with zero JS permissions!).
+        let tab = orderedTabs[0]
+        return buildBrowserSnapshot(spec: spec, tab: (tab.wIdx, tab.tIdx, tab.title, tab.url), dom: nil, config: config)
+    }
+
+    private func inspectBrowserTabJS(spec: BrowserSpec, wIdx: Int, tIdx: Int) -> [String: Any]? {
+        let js = "(function(){var m=navigator.mediaSession&&navigator.mediaSession.metadata;var els=Array.from(document.querySelectorAll('video,audio'));var v=els.find(function(e){return !e.paused&&e.readyState>0;})||els[0];var art='';if(m&&m.artwork&&m.artwork.length){art=m.artwork[m.artwork.length-1].src||'';}return JSON.stringify({playing:v?!v.paused:false,currentTime:v&&isFinite(v.currentTime)?v.currentTime:0,duration:v&&isFinite(v.duration)?v.duration:0,title:m&&m.title?m.title:'',artist:m&&m.artist?m.artist:'',album:m&&m.album?m.album:'',artwork:art});})()"
+        let escapedJS = js.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        let script: String
+        if spec.isSafari {
+            script = "tell application \"\(spec.appName)\" to do JavaScript \"\(escapedJS)\" in tab \(tIdx) of window \(wIdx)"
+        } else {
+            script = "tell application \"\(spec.appName)\" to execute tab \(tIdx) of window \(wIdx) javascript \"\(escapedJS)\""
+        }
+        let (desc, errMsg) = runScriptWithError(script)
+        if let errMsg, errMsg.localizedCaseInsensitiveContains("JavaScript") {
+            browserJSDisabled.insert(spec.source)
+            return nil
+        }
+        guard let str = desc?.stringValue,
+              let data = str.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        return json
+    }
+
+    private func buildBrowserSnapshot(
+        spec: BrowserSpec,
+        tab: (wIdx: Int, tIdx: Int, title: String, url: String),
+        dom: [String: Any]?,
+        config: MediaBridgeConfig
+    ) -> MediaSnapshot {
+        let jsAvailable = dom != nil
+        activeBrowserTabs[spec.source] = BrowserTabRef(
+            spec: spec,
+            windowIndex: tab.wIdx,
+            tabIndex: tab.tIdx,
+            jsAvailable: jsAvailable
+        )
+
+        let domTitle = (dom?["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let domArtist = (dom?["artist"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let domAlbum = (dom?["album"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let domArtwork = (dom?["artwork"] as? String) ?? ""
+
+        let parsed = Self.parseMediaTitle(tab.title, fallbackArtist: Self.siteDisplayName(for: tab.url, browser: spec.source))
+        let title = domTitle.isEmpty ? parsed.title : domTitle
+        let artist = domArtist.isEmpty ? parsed.artist : domArtist
+        let ytID = Self.extractYouTubeVideoID(from: tab.url)
+        let trackID = "\(spec.source.rawValue.lowercased()):\(ytID ?? tab.url)"
+
+        let domDuration = dom?["duration"] as? Double ?? 0
+        let domElapsed = dom?["currentTime"] as? Double ?? 0
+        let isPlaying = (dom?["playing"] as? Bool) ?? true
+
+        ensureArtwork(trackID: trackID, title: title, artist: artist, album: domAlbum, config: config) {
+            if !domArtwork.isEmpty, let data = fetchURLDataSync(domArtwork), NSImage(data: data) != nil {
+                return data
+            }
+            if let ytID, let data = fetchYouTubeThumbnailSync(videoID: ytID) {
+                return data
+            }
+            return nil
+        }
+
+        let estimatedDuration = domDuration > 1 ? domDuration : 240.0
+        ensureLyrics(trackID: trackID, title: title, artist: artist, album: domAlbum, duration: estimatedDuration, config: config) {
+            []
+        }
+
+        let finalDuration = domDuration > 1 ? domDuration : max(1, (lyricsCache[trackID]?.last?.time ?? 210) + 15)
+        let jsHint = browserJSDisabled.contains(spec.source) ? spec.appName : nil
+
+        return MediaSnapshot(
+            source: spec.source,
+            trackID: trackID,
+            title: title,
+            artist: artist,
+            album: domAlbum,
+            duration: finalDuration,
+            elapsed: min(finalDuration, max(0, domElapsed)),
+            isPlaying: isPlaying,
+            isFavorited: false,
+            lyrics: lyricsCache[trackID] ?? [],
+            artworkData: artworkCache[trackID],
+            queue: [],
+            availableSources: [spec.source],
+            browserJSNeeded: jsHint,
+            capturedAt: Date()
+        )
+    }
+
+    private func fetchYouTubeThumbnailSync(videoID: String) -> Data? {
+        for variant in ["maxresdefault.jpg", "mqdefault.jpg", "hqdefault.jpg"] {
+            let url = "https://i.ytimg.com/vi/\(videoID)/\(variant)"
+            if let data = fetchURLDataSync(url), let img = NSImage(data: data), img.size.width >= 300 {
+                return data
+            }
+        }
+        return nil
+    }
+
+    static func extractYouTubeVideoID(from urlString: String) -> String? {
+        guard let url = URL(string: urlString), let host = url.host?.lowercased() else { return nil }
+        if host.contains("youtu.be") {
+            let id = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            return id.isEmpty ? nil : id
+        }
+        if host.contains("youtube.com") {
+            if let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+               let v = comps.queryItems?.first(where: { $0.name == "v" })?.value,
+               !v.isEmpty {
+                return v
+            }
+            let parts = url.pathComponents
+            if let idx = parts.firstIndex(of: "shorts"), idx + 1 < parts.count {
+                return parts[idx + 1]
+            }
+        }
+        return nil
+    }
+
+    static func siteDisplayName(for urlString: String, browser: MediaSource) -> String {
+        let lower = urlString.lowercased()
+        if lower.contains("music.youtube.com") { return "YouTube Music · \(browser.rawValue)" }
+        if lower.contains("youtube.com") || lower.contains("youtu.be") { return "YouTube · \(browser.rawValue)" }
+        if lower.contains("spotify.com") { return "Spotify Web · \(browser.rawValue)" }
+        if lower.contains("soundcloud.com") { return "SoundCloud · \(browser.rawValue)" }
+        if lower.contains("zingmp3.vn") { return "Zing MP3 · \(browser.rawValue)" }
+        if lower.contains("nhaccuatui.com") { return "NhacCuaTui · \(browser.rawValue)" }
+        if lower.contains("twitch.tv") { return "Twitch · \(browser.rawValue)" }
+        return browser.rawValue
+    }
+
+    static func parseMediaTitle(_ raw: String, fallbackArtist: String) -> (title: String, artist: String) {
+        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Strip leading notification count like "(2) "
+        if let match = cleaned.firstMatch(of: /^\(\d+\)\s+/) {
+            cleaned.removeSubrange(match.range)
+        }
+        // Strip site suffixes
+        for suffix in [
+            " - YouTube Music",
+            " - YouTube",
+            " | SoundCloud",
+            " - SoundCloud",
+            " - Spotify",
+            " - Twitch",
+            " - Zing MP3",
+            " | Apple Music",
+        ] {
+            if cleaned.hasSuffix(suffix) {
+                cleaned = String(cleaned.dropLast(suffix.count))
+            }
+        }
+        // Strip noisy video tags like (Official Lyric Video), [Official MV], | OFFICIAL MUSIC VIDEO, etc.
+        let noiseRegex = /\s*(?:[\(\[]|\|\s*)(?:official\s*(?:music\s*)?(?:lyric\s*)?(?:video|mv|audio)|mv\s*official|lyric\s*video|lyrics?|audio|visualizer|hd|4k)[\)\]]?/
+            .ignoresCase()
+        cleaned = cleaned.replacing(noiseRegex, with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // Split "Artist - Title" or "Title • Artist"
+        if let range = cleaned.range(of: " - ") ?? cleaned.range(of: " – ") ?? cleaned.range(of: " — ") {
+            let left = String(cleaned[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
+            let right = String(cleaned[range.upperBound...]).trimmingCharacters(in: .whitespaces)
+            if !left.isEmpty && !right.isEmpty {
+                return (title: right, artist: left)
+            }
+        }
+        if let range = cleaned.range(of: " • ") {
+            let left = String(cleaned[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
+            let right = String(cleaned[range.upperBound...]).trimmingCharacters(in: .whitespaces)
+            if !left.isEmpty && !right.isEmpty {
+                return (title: left, artist: right)
+            }
+        }
+        return (title: cleaned.isEmpty ? "Now Playing" : cleaned, artist: fallbackArtist)
+    }
+
+    // MARK: - Shared Artwork & Lyrics Caching
+
+    private func ensureArtwork(
+        trackID: String,
+        title: String,
+        artist: String,
+        album: String,
+        config: MediaBridgeConfig,
+        primary: () -> Data?
+    ) {
+        guard artworkCache[trackID] == nil, (artworkAttempts[trackID] ?? 0) < 3 else { return }
+        artworkAttempts[trackID, default: 0] += 1
+        let primaryData = primary()
+        let catalogData = primaryData == nil && config.fetchCatalogArtwork
+            ? fetchCatalogArtworkSync(title: title, artist: artist, album: album)
+            : nil
+        if let data = primaryData ?? catalogData {
+            storeArtwork(data, for: trackID)
+        }
+    }
+
+    private func ensureLyrics(
+        trackID: String,
+        title: String,
+        artist: String,
+        album: String,
+        duration: Double,
+        config: MediaBridgeConfig,
+        embedded: () -> [LyricLine]
+    ) {
+        guard !lyricsAttempted.contains(trackID) else { return }
+        lyricsAttempted.insert(trackID)
+        let local = embedded()
+        if !local.isEmpty {
+            lyricsCache[trackID] = local
+        } else if config.fetchOnlineLyrics {
+            lyricsCache[trackID] = fetchLRCLibLyricsSync(
+                title: title,
+                artist: artist,
+                album: album,
+                duration: duration
+            )
+        } else {
+            lyricsCache[trackID] = []
+        }
+    }
+
+    private func storeArtwork(_ data: Data, for trackID: String) {
+        if artworkCache.count >= 40, let oldest = artworkCache.keys.first {
+            artworkCache.removeValue(forKey: oldest)
+        }
+        artworkCache[trackID] = data
+    }
+
+    // MARK: - Catalog artwork fallback (iTunes Search + Deezer)
+
+    private func fetchCatalogArtworkSync(title: String, artist: String, album: String) -> Data? {
+        if let urlString = lookupITunesArtworkURL(title: title, artist: artist, album: album),
+           let data = fetchURLDataSync(urlString),
+           NSImage(data: data) != nil {
+            return data
+        }
+        if let urlString = lookupDeezerArtworkURL(title: title, artist: artist),
+           let data = fetchURLDataSync(urlString),
+           NSImage(data: data) != nil {
+            return data
+        }
+        return nil
+    }
+
+    private func lookupITunesArtworkURL(title: String, artist: String, album: String) -> String? {
+        let localRegion = Locale.current.region?.identifier.lowercased()
+        var regions: [String] = []
+        if let localRegion, !localRegion.isEmpty { regions.append(localRegion) }
+        for fallback in ["vn", "us"] where !regions.contains(fallback) {
+            regions.append(fallback)
+        }
+
+        let normTitle = Self.normalized(title)
+        let normArtist = Self.normalized(artist)
+        let normAlbum = Self.normalized(album)
+
+        for country in regions {
+            var comps = URLComponents(string: "https://itunes.apple.com/search")!
+            comps.queryItems = [
+                URLQueryItem(name: "term", value: title),
+                URLQueryItem(name: "entity", value: "song"),
+                URLQueryItem(name: "country", value: country),
+                URLQueryItem(name: "limit", value: "10"),
+            ]
+            guard let url = comps.url,
+                  let data = fetchURLDataSync(url.absoluteString),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let results = json["results"] as? [[String: Any]],
+                  !results.isEmpty else {
+                continue
+            }
+
+            var bestURL: String?
+            var bestScore = -1
+            for item in results {
+                guard let art100 = item["artworkUrl100"] as? String else { continue }
+                let rTitle = Self.normalized(item["trackName"] as? String ?? "")
+                let rArtist = Self.normalized(item["artistName"] as? String ?? "")
+                let rAlbum = Self.normalized(item["collectionName"] as? String ?? "")
+
+                var score = 0
+                if !normArtist.isEmpty && (rArtist == normArtist || rArtist.contains(normArtist) || normArtist.contains(rArtist)) {
+                    score += 10
+                }
+                if !normAlbum.isEmpty && (rAlbum == normAlbum || rAlbum.contains(normAlbum) || normAlbum.contains(rAlbum)) {
+                    score += 6
+                }
+                if rTitle == normTitle {
+                    score += 5
+                } else if rTitle.contains(normTitle) || normTitle.contains(rTitle) {
+                    score += 2
+                }
+                if score > bestScore {
+                    bestScore = score
+                    bestURL = art100.replacingOccurrences(of: "100x100bb", with: "600x600bb")
+                }
+            }
+            if bestScore >= 10, let bestURL {
+                return bestURL
+            }
+        }
+        return nil
+    }
+
+    private func lookupDeezerArtworkURL(title: String, artist: String) -> String? {
+        var comps = URLComponents(string: "https://api.deezer.com/search")!
+        comps.queryItems = [
+            URLQueryItem(name: "q", value: "\(title) \(artist)"),
+            URLQueryItem(name: "limit", value: "5"),
+        ]
+        guard let url = comps.url,
+              let data = fetchURLDataSync(url.absoluteString),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let items = json["data"] as? [[String: Any]] else {
+            return nil
+        }
+
+        let normArtist = Self.normalized(artist)
+        for item in items {
+            let rArtist = Self.normalized((item["artist"] as? [String: Any])?["name"] as? String ?? "")
+            if normArtist.isEmpty || rArtist.contains(normArtist) || normArtist.contains(rArtist) {
+                if let album = item["album"] as? [String: Any],
+                   let cover = (album["cover_big"] as? String) ?? (album["cover_medium"] as? String) {
+                    return cover
+                }
+            }
+        }
+        return (items.first?["album"] as? [String: Any])?["cover_big"] as? String
+    }
+
+    // MARK: - Synced LRC lyrics lookup (LRCLIB)
+
+    private func fetchLRCLibLyricsSync(
+        title: String,
+        artist: String,
+        album: String,
+        duration: Double
+    ) -> [LyricLine] {
+        guard !title.isEmpty else { return [] }
+
+        var getComps = URLComponents(string: "https://lrclib.net/api/get")!
+        var items = [
+            URLQueryItem(name: "track_name", value: title),
+            URLQueryItem(name: "artist_name", value: artist),
+            URLQueryItem(name: "duration", value: String(Int(duration.rounded()))),
+        ]
+        if !album.isEmpty {
+            items.append(URLQueryItem(name: "album_name", value: album))
+        }
+        getComps.queryItems = items
+
+        if let url = getComps.url,
+           let data = fetchURLDataSync(url.absoluteString),
+           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            let parsed = Self.extractLRCLibObject(json)
+            if !parsed.isEmpty { return parsed }
+        }
+
+        var searchComps = URLComponents(string: "https://lrclib.net/api/search")!
+        searchComps.queryItems = [
+            URLQueryItem(name: "track_name", value: title),
+            URLQueryItem(name: "artist_name", value: artist),
+        ]
+        if let url = searchComps.url,
+           let data = fetchURLDataSync(url.absoluteString),
+           let array = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
+           !array.isEmpty {
+            let normArtist = Self.normalized(artist)
+            let ranked = array.sorted { a, b in
+                func score(_ obj: [String: Any]) -> Double {
+                    var s = 0.0
+                    let hasSynced = (obj["syncedLyrics"] as? String)?.isEmpty == false
+                    if hasSynced { s += 20 }
+                    let rArtist = Self.normalized(obj["artistName"] as? String ?? "")
+                    if !normArtist.isEmpty && (rArtist == normArtist || rArtist.contains(normArtist)) { s += 15 }
+                    let d = obj["duration"] as? Double ?? duration
+                    s -= min(10, abs(d - duration) / 5.0)
+                    return s
+                }
+                return score(a) > score(b)
+            }
+            for candidate in ranked {
+                let parsed = Self.extractLRCLibObject(candidate)
+                if !parsed.isEmpty { return parsed }
+            }
+        }
+        return []
+    }
+
+    private static func extractLRCLibObject(_ json: [String: Any]) -> [LyricLine] {
+        if let synced = json["syncedLyrics"] as? String, !synced.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let parsed = parseLyrics(synced)
+            if !parsed.isEmpty { return parsed }
+        }
+        if let plain = json["plainLyrics"] as? String, !plain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return parseLyrics(plain)
+        }
+        return []
+    }
+
+    static func parseLyrics(_ raw: String) -> [LyricLine] {
+        let rawLines = raw.components(separatedBy: .newlines)
+        var timed: [(Double, String)] = []
+        var plain: [String] = []
+        let pattern = /^\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\]\s*(.*)$/
+
+        for line in rawLines {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty else { continue }
+            if let match = trimmed.firstMatch(of: pattern) {
+                let minutes = Double(match.1) ?? 0
+                let seconds = Double(match.2) ?? 0
+                let fracStr = match.3.map(String.init) ?? ""
+                let frac: Double
+                switch fracStr.count {
+                case 1: frac = (Double(fracStr) ?? 0) / 10.0
+                case 2: frac = (Double(fracStr) ?? 0) / 100.0
+                case 3: frac = (Double(fracStr) ?? 0) / 1000.0
+                default: frac = 0
+                }
+                let text = String(match.4).trimmingCharacters(in: .whitespaces)
+                if !text.isEmpty {
+                    timed.append((minutes * 60 + seconds + frac, text))
+                }
+            } else {
+                plain.append(trimmed)
+            }
+        }
+
+        if !timed.isEmpty {
+            timed.sort { $0.0 < $1.0 }
+            return timed.enumerated().map { LyricLine(id: $0.offset, time: $0.element.0, text: $0.element.1) }
+        }
+        return plain.enumerated().map { LyricLine(id: $0.offset, time: nil, text: $0.element) }
+    }
+
+    private static func normalized(_ text: String) -> String {
+        text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func fetchURLDataSync(_ urlString: String) -> Data? {
+        guard let url = URL(string: urlString), url.scheme == "https" || url.scheme == "http" else {
+            return nil
+        }
+        final class DataBox: @unchecked Sendable {
+            var data: Data?
+        }
+        let box = DataBox()
+        let sem = DispatchSemaphore(value: 0)
+        var req = URLRequest(url: url, timeoutInterval: 3.5)
+        req.setValue("NowPlaying/1.0 (macOS Portal)", forHTTPHeaderField: "User-Agent")
+        URLSession.shared.dataTask(with: req) { data, response, _ in
+            if let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) {
+                box.data = data
+            }
+            sem.signal()
+        }.resume()
+        _ = sem.wait(timeout: .now() + 4.0)
+        return box.data
+    }
+
+    // MARK: - Playback Commands (Native Apps + Browser DOM + System Media Keys)
+
+    private func executeCommandSync(_ command: MediaCommand) {
+        switch command {
+        case .playPause(.music):
+            _ = runScript("tell application \"Music\" to playpause")
+        case .nextTrack(.music):
+            _ = runScript("tell application \"Music\" to next track")
+        case .previousTrack(.music):
+            _ = runScript("tell application \"Music\" to previous track")
+        case let .seek(.music, seconds):
+            _ = runScript("tell application \"Music\" to set player position to \(seconds)")
+        case let .setFavorite(.music, favorited):
+            _ = runScript("tell application \"Music\" to set favorited of current track to \(favorited ? "true" : "false")")
+        case let .playPlaylistIndex(.music, idx):
+            _ = runScript("tell application \"Music\" to play track \(idx) of current playlist")
+
+        case .playPause(.spotify):
+            _ = runScript("tell application \"Spotify\" to playpause")
+        case .nextTrack(.spotify):
+            _ = runScript("tell application \"Spotify\" to next track")
+        case .previousTrack(.spotify):
+            _ = runScript("tell application \"Spotify\" to previous track")
+        case let .seek(.spotify, seconds):
+            _ = runScript("tell application \"Spotify\" to set player position to \(seconds)")
+
+        case .playPause(.tv):
+            _ = runScript("tell application \"TV\" to playpause")
+        case .nextTrack(.tv):
+            _ = runScript("tell application \"TV\" to next track")
+        case .previousTrack(.tv):
+            _ = runScript("tell application \"TV\" to previous track")
+        case let .seek(.tv, seconds):
+            _ = runScript("tell application \"TV\" to set player position to \(seconds)")
+
+        case .playPause(.vlc):
+            _ = runScript("tell application \"VLC\" to play")
+        case .nextTrack(.vlc):
+            _ = runScript("tell application \"VLC\" to next")
+        case .previousTrack(.vlc):
+            _ = runScript("tell application \"VLC\" to previous")
+        case let .seek(.vlc, seconds):
+            _ = runScript("tell application \"VLC\" to set current time to \(Int(seconds))")
+
+        case .playPause(.quickTime):
+            _ = runScript("tell application \"QuickTime Player\" to if (playing of document 1) then pause document 1 else play document 1")
+        case let .seek(.quickTime, seconds):
+            _ = runScript("tell application \"QuickTime Player\" to set current time of document 1 to \(seconds)")
+
+        case let .playPause(src) where src.isBrowser:
+            if !runBrowserJS(src, js: "(function(){var v=document.querySelector('video,audio');if(v){if(v.paused)v.play();else v.pause();}})()") {
+                postSystemMediaKey(16) // NX_KEYTYPE_PLAY
+            }
+        case let .nextTrack(src) where src.isBrowser:
+            if !runBrowserJS(src, js: "(function(){var b=document.querySelector('.ytp-next-button,.next-button,[data-testid=\"control-button-skip-forward\"],.skipControl__next');if(b)b.click();})()") {
+                postSystemMediaKey(17) // NX_KEYTYPE_NEXT
+            }
+        case let .previousTrack(src) where src.isBrowser:
+            if !runBrowserJS(src, js: "(function(){var b=document.querySelector('.ytp-prev-button,.previous-button,[data-testid=\"control-button-skip-back\"],.skipControl__previous');if(b){b.click();}else{var v=document.querySelector('video,audio');if(v)v.currentTime=0;}})()") {
+                postSystemMediaKey(18) // NX_KEYTYPE_PREVIOUS
+            }
+        case let .seek(src, seconds) where src.isBrowser:
+            _ = runBrowserJS(src, js: "(function(){var v=document.querySelector('video,audio');if(v)v.currentTime=\(seconds);})()")
+
+        default:
+            break
+        }
+    }
+
+    private func runBrowserJS(_ source: MediaSource, js: String) -> Bool {
+        guard let ref = activeBrowserTabs[source], ref.jsAvailable else { return false }
+        let escaped = js.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        let script: String
+        if ref.spec.isSafari {
+            script = "tell application \"\(ref.spec.appName)\" to do JavaScript \"\(escaped)\" in tab \(ref.tabIndex) of window \(ref.windowIndex)"
+        } else {
+            script = "tell application \"\(ref.spec.appName)\" to execute tab \(ref.tabIndex) of window \(ref.windowIndex) javascript \"\(escaped)\""
+        }
+        let (_, err) = runScriptWithError(script)
+        return err == nil
+    }
+
+    private func postSystemMediaKey(_ keyCode: Int32) {
+        func post(down: Bool) {
+            let flags: UInt = down ? 0xa00 : 0xb00
+            let data1 = Int((keyCode << 16) | (down ? 0xa00 : 0xb00))
+            if let ev = NSEvent.otherEvent(
+                with: .systemDefined,
+                location: .zero,
+                modifierFlags: NSEvent.ModifierFlags(rawValue: flags),
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                subtype: 8,
+                data1: data1,
+                data2: -1
+            ) {
+                ev.cgEvent?.post(tap: .cghidEventTap)
+            }
+        }
+        post(down: true)
+        post(down: false)
+    }
+}

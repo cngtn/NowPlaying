@@ -1,0 +1,15 @@
+{
+  "originHash" : "f4cc698280fa6e1b2ea20c9e5feea6be74c350193d5c8997ec3074998a17cb98",
+  "pins" : [
+    {
+      "identity" : "portal",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/Aeastr/Portal.git",
+      "state" : {
+        "branch" : "main",
+        "revision" : "06cd38e70ed23dda366eaa3a189e53619f52d490"
+      }
+    }
+  ],
+  "version" : 3
+}
