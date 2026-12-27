@@ -1,0 +1,111 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.0.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Publish macOS Release (arm64, x86_64, universal)
+    runs-on: macos-26
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve release tag & version
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Preparing release ${TAG} (version ${VERSION}, build ${GITHUB_RUN_NUMBER})"
+
+      - name: Show toolchain versions
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
+
+      - name: Cache SwiftPM dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            .build/checkouts
+            .build/repositories
+          key: spm-release-${{ runner.os }}-${{ hashFiles('Package.resolved') }}
+          restore-keys: |
+            spm-release-${{ runner.os }}-
+
+      - name: Package arm64, x86_64, and universal app bundles
+        run: |
+          chmod +x scripts/package.sh
+          ./scripts/package.sh --arch arm64 --version "${{ steps.meta.outputs.version }}" --build-number "${{ github.run_number }}" --out-dir dist
+          ./scripts/package.sh --arch x86_64 --version "${{ steps.meta.outputs.version }}" --build-number "${{ github.run_number }}" --out-dir dist
+          ./scripts/package.sh --arch universal --version "${{ steps.meta.outputs.version }}" --build-number "${{ github.run_number }}" --out-dir dist
+
+      - name: Generate SHA-256 checksums
+        run: |
+          cd dist
+          shasum -a 256 NowPlaying-*.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Ensure git tag exists (manual dispatch)
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          if ! git rev-parse "$TAG" >/dev/null 2>&1; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag "$TAG"
+            git push origin "$TAG"
+          fi
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          VERSION="${{ steps.meta.outputs.version }}"
+          NOTES=$(cat <<EOF
+          ## NowPlaying ${TAG}
+
+          Native macOS 26 Liquid Glass menu bar mini player powered by [Portal](https://github.com/Aeastr/Portal).
+
+          ### Downloads
+          - **\`NowPlaying-${VERSION}-universal.zip\`** — Universal binary (Apple Silicon + Intel x64) *(Recommended)*
+          - **\`NowPlaying-${VERSION}-arm64.zip\`** — Apple Silicon (M1 / M2 / M3 / M4)
+          - **\`NowPlaying-${VERSION}-x86_64.zip\`** — Intel (x64)
+          - **\`SHA256SUMS.txt\`** — SHA-256 checksums
+
+          ### Install
+          1. Download and unzip the archive for your Mac.
+          2. Move \`NowPlaying.app\` into \`/Applications\`.
+          3. On first launch, right-click → **Open** (or allow under *System Settings → Privacy & Security*), and grant **Automation** / **Accessibility** permissions when prompted.
+          EOF
+          )
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/NowPlaying-*.zip dist/SHA256SUMS.txt --clobber
+          else
+            gh release create "$TAG" dist/NowPlaying-*.zip dist/SHA256SUMS.txt \
+              --title "NowPlaying ${TAG}" \
+              --notes "$NOTES" \
+              --generate-notes
+          fi

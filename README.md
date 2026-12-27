@@ -12,7 +12,8 @@
 <p align="center">
   <img src="https://img.shields.io/badge/macOS-26%2B-007AFF?style=flat" alt="macOS 26+">
   <img src="https://img.shields.io/badge/Swift-6.2-F05138?style=flat" alt="Swift 6.2">
-  <img src="https://img.shields.io/badge/Powered%20by-Portal-5856D6?style=flat" alt="Powered by Portal">
+  <a href="https://github.com/cngtn/NowPlaying/actions/workflows/ci.yml"><img src="https://github.com/cngtn/NowPlaying/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/cngtn/NowPlaying/releases/latest"><img src="https://img.shields.io/github/v/release/cngtn/NowPlaying?style=flat&color=5856D6" alt="Latest Release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-34C759?style=flat" alt="MIT License"></a>
 </p>
 
@@ -43,6 +44,17 @@
 
 ## Installation & Usage
 
+### Download Pre-Built App (GitHub Releases)
+
+Download the latest release from [GitHub Releases](https://github.com/cngtn/NowPlaying/releases/latest):
+- **`NowPlaying-<version>-universal.zip`** — Universal binary (Apple Silicon + Intel x64) *(Recommended)*
+- **`NowPlaying-<version>-arm64.zip`** — Apple Silicon (M1 / M2 / M3 / M4)
+- **`NowPlaying-<version>-x86_64.zip`** — Intel (x64)
+
+Unzip, drag `NowPlaying.app` into `/Applications`, and open it.
+
+### Build from Source
+
 ```sh
 git clone https://github.com/cngtn/NowPlaying.git
 cd NowPlaying
@@ -52,6 +64,15 @@ cd NowPlaying
 
 # Launch the installed app
 open /Applications/NowPlaying.app
+```
+
+### Triggering a Release (CI/CD)
+
+GitHub Actions automatically builds `arm64`, `x86_64`, and `universal` `.app` bundles + `SHA256SUMS.txt` and publishes them to **GitHub Releases** whenever a `v*` tag is pushed (or via *Actions → Release → Run workflow*):
+
+```sh
+git tag v1.0.1
+git push origin v1.0.1
 ```
 
 ### Other Commands
