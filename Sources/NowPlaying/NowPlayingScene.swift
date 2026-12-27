@@ -20,6 +20,7 @@ import SwiftUI
     var expand: () -> Void = {}
     var dismiss: () -> Void = {}
     var openSettings: () -> Void = {}
+    @ObservationIgnored var handleLyricsScroll: ((Double, NSEvent.Phase, NSEvent.Phase) -> Bool)?
 }
 
 struct SharedCoverGlyph: View {

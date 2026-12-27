@@ -410,6 +410,24 @@ private struct GlyphProbe: NSViewRepresentable {
             }
             return false
         }
+        let delta = event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1 : 16)
+        // When fully expanded, let scrolling inside the lyrics/queue content pane
+        // browse tracks or lyrics (with full momentum), while scrolling on the top
+        // compact header or while mid-pull continues driving Portal's pull gesture.
+        let inExpandedContent = scene.expansion >= 0.99
+            && !motion.tracking
+            && presentation.cardFrame.contains(point)
+            && point.y < presentation.cardFrame.maxY - (PlayerLayout.compactHeight + 42)
+        if inExpandedContent {
+            if scene.player.lyrics {
+                if let handler = scene.handleLyricsScroll,
+                   handler(delta, event.phase, event.momentumPhase) {
+                    return true
+                }
+            } else {
+                return false
+            }
+        }
         if !event.momentumPhase.isEmpty {
             return true
         }
@@ -419,7 +437,6 @@ private struct GlyphProbe: NSViewRepresentable {
             release()
             return true
         }
-        let delta = event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1 : 16)
         if delta != 0 && abs(event.scrollingDeltaY) >= abs(event.scrollingDeltaX) {
             pull(delta, time: event.timestamp)
             releaseTimer?.invalidate()

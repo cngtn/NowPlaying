@@ -39,10 +39,35 @@ enum MediaSource: String, Sendable, Equatable, Hashable, CaseIterable {
     }
 }
 
+struct LyricWord: Identifiable, Sendable, Equatable {
+    let id: Int
+    let time: Double
+    let text: String
+}
+
 struct LyricLine: Identifiable, Sendable, Equatable {
     let id: Int
     let time: Double?
+    let endTime: Double?
     let text: String
+    let words: [LyricWord]
+    let isInstrumental: Bool
+
+    init(
+        id: Int,
+        time: Double?,
+        text: String,
+        endTime: Double? = nil,
+        words: [LyricWord] = [],
+        isInstrumental: Bool = false
+    ) {
+        self.id = id
+        self.time = time
+        self.endTime = endTime
+        self.text = text
+        self.words = words
+        self.isInstrumental = isInstrumental
+    }
 }
 
 struct LiveQueueEntry: Identifiable, Sendable, Equatable {
@@ -794,9 +819,15 @@ final class MediaBridge: @unchecked Sendable {
         let domAlbum = (dom?["album"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let domArtwork = (dom?["artwork"] as? String) ?? ""
 
-        let parsed = Self.parseMediaTitle(tab.title, fallbackArtist: Self.siteDisplayName(for: tab.url, browser: spec.source))
-        let title = domTitle.isEmpty ? parsed.title : domTitle
-        let artist = domArtist.isEmpty ? parsed.artist : domArtist
+        let siteFallback = Self.siteDisplayName(for: tab.url, browser: spec.source)
+        let resolved = Self.resolveBrowserMetadata(
+            domTitle: domTitle,
+            domArtist: domArtist,
+            tabTitle: tab.title,
+            fallbackArtist: siteFallback
+        )
+        let title = resolved.title
+        let artist = resolved.artist
         let ytID = Self.extractYouTubeVideoID(from: tab.url)
         let trackID = "\(spec.source.rawValue.lowercased()):\(ytID ?? tab.url)"
 
@@ -884,8 +915,33 @@ final class MediaBridge: @unchecked Sendable {
         return browser.rawValue
     }
 
-    static func parseMediaTitle(_ raw: String, fallbackArtist: String) -> (title: String, artist: String) {
-        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    static func resolveBrowserMetadata(
+        domTitle: String,
+        domArtist: String,
+        tabTitle: String,
+        fallbackArtist: String
+    ) -> (title: String, artist: String) {
+        let cleanedArtist = cleanArtistName(domArtist)
+        let rawTitle = domTitle.isEmpty ? tabTitle : domTitle
+        return parseMediaTitle(rawTitle, hintArtist: cleanedArtist, fallbackArtist: cleanedArtist.isEmpty ? fallbackArtist : cleanedArtist)
+    }
+
+    static func cleanArtistName(_ raw: String) -> String {
+        var artist = stripZeroWidth(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+        for suffix in [" - Topic", " - Official", " Official", " VEVO", "VEVO", " Channel"] {
+            if artist.lowercased().hasSuffix(suffix.lowercased()), artist.count > suffix.count + 1 {
+                artist = String(artist.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        return artist
+    }
+
+    private static func stripZeroWidth(_ text: String) -> String {
+        text.replacingOccurrences(of: "[\u{200B}\u{200C}\u{200D}\u{FEFF}]", with: "", options: .regularExpression)
+    }
+
+    static func parseMediaTitle(_ raw: String, hintArtist: String = "", fallbackArtist: String) -> (title: String, artist: String) {
+        var cleaned = stripZeroWidth(raw).trimmingCharacters(in: .whitespacesAndNewlines)
         // Strip leading notification count like "(2) "
         if let match = cleaned.firstMatch(of: /^\(\d+\)\s+/) {
             cleaned.removeSubrange(match.range)
@@ -905,24 +961,74 @@ final class MediaBridge: @unchecked Sendable {
                 cleaned = String(cleaned.dropLast(suffix.count))
             }
         }
-        // Strip noisy video tags like (Official Lyric Video), [Official MV], | OFFICIAL MUSIC VIDEO, etc.
-        let noiseRegex = /\s*(?:[\(\[]|\|\s*)(?:official\s*(?:music\s*)?(?:lyric\s*)?(?:video|mv|audio)|mv\s*official|lyric\s*video|lyrics?|audio|visualizer|hd|4k)[\)\]]?/
+        // Split pipe-delimited YouTube titles like "Phía Bên Kia Thành Phố | Nguyên Hà| st: NSUT Tiến Minh"
+        if cleaned.contains("|") {
+            let normHint = normalized(hintArtist)
+            let creditKeywords = ["official", "mv", "m/v", "lyric", "video", "audio", "vietsub", "engsub", "live", "cover", "acoustic", "speed up", "sped up", "slowed", "remix", "visualizer", "hd", "4k", "ost", "session", "st:", "sáng tác", "sang tac", "prod.", "prod ", "composer"]
+            let rawParts = cleaned
+                .components(separatedBy: "|")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            let filtered = rawParts.filter { seg in
+                let lower = seg.lowercased()
+                return !creditKeywords.contains(where: { lower.contains($0) })
+            }
+            if !filtered.isEmpty {
+                var artistFound = hintArtist
+                var remaining = filtered
+                if !normHint.isEmpty {
+                    remaining = filtered.filter { seg in
+                        let n = normalized(seg)
+                        return !(n == normHint || n.contains(normHint) || normHint.contains(n))
+                    }
+                } else if filtered.count >= 2 {
+                    artistFound = filtered[1]
+                    remaining = [filtered[0]]
+                }
+                if let primary = remaining.first, !primary.isEmpty {
+                    cleaned = primary
+                    if !artistFound.isEmpty && remaining.count == 1 && !cleaned.contains(" - ") {
+                        return (title: cleaned, artist: artistFound)
+                    }
+                }
+            }
+        }
+        // Strip noisy parenthetical / bracket video tags
+        let noiseRegex = /\s*[\(\[](?:[^)\]]*(?:official|music\s*video|lyric|m\/v|\bmv\b|audio|vietsub|engsub|speed\s*up|sped\s*up|slowed|reverb|visualizer|hd|4k|full\s*song|karaoke|instrumental)[^)\]]*)[\)\]]/
             .ignoresCase()
         cleaned = cleaned.replacing(noiseRegex, with: "").trimmingCharacters(in: .whitespacesAndNewlines)
 
-        // Split "Artist - Title" or "Title • Artist"
-        if let range = cleaned.range(of: " - ") ?? cleaned.range(of: " – ") ?? cleaned.range(of: " — ") {
-            let left = String(cleaned[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
-            let right = String(cleaned[range.upperBound...]).trimmingCharacters(in: .whitespaces)
-            if !left.isEmpty && !right.isEmpty {
+        let normHint = normalized(hintArtist)
+
+        // Split "A - B" / "A – B" / "A — B" / "A • B" and orient using hintArtist when available
+        let separators = [" - ", " – ", " — ", " • "]
+        for sep in separators {
+            if let range = cleaned.range(of: sep) {
+                let left = String(cleaned[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+                let right = String(cleaned[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !left.isEmpty && !right.isEmpty else { continue }
+
+                let normLeft = normalized(left)
+                let normRight = normalized(right)
+
+                if !normHint.isEmpty {
+                    // In Vietnamese/Asian YouTube uploads, "Title - Artist" is very common.
+                    if normRight.contains(normHint) || normHint.contains(normRight) {
+                        return (title: left, artist: hintArtist)
+                    }
+                    if normLeft.contains(normHint) || normHint.contains(normLeft) {
+                        return (title: right, artist: hintArtist)
+                    }
+                }
+                if sep == " • " {
+                    return (title: left, artist: right)
+                }
+                // Heuristic: if right side contains "ft." / "feat." / "x ", right is likely the artist string ("Title - Artist A ft. Artist B").
+                let lowerRight = right.lowercased()
+                if lowerRight.contains("ft.") || lowerRight.contains("feat.") || lowerRight.contains(" x ") {
+                    return (title: left, artist: right)
+                }
                 return (title: right, artist: left)
-            }
-        }
-        if let range = cleaned.range(of: " • ") {
-            let left = String(cleaned[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
-            let right = String(cleaned[range.upperBound...]).trimmingCharacters(in: .whitespaces)
-            if !left.isEmpty && !right.isEmpty {
-                return (title: left, artist: right)
             }
         }
         return (title: cleaned.isEmpty ? "Now Playing" : cleaned, artist: fallbackArtist)
@@ -1084,7 +1190,22 @@ final class MediaBridge: @unchecked Sendable {
         return (items.first?["album"] as? [String: Any])?["cover_big"] as? String
     }
 
-    // MARK: - Synced LRC lyrics lookup (LRCLIB)
+    // MARK: - Multi-Provider Synced Lyrics Lookup (LRCLIB + iTunes Canonicalization + NetEase)
+
+    private static func isGenericBrowserArtist(_ artist: String) -> Bool {
+        let lower = artist.lowercased()
+        let markers = ["youtube", "chrome", "safari", "edge", "brave", "arc", "vivaldi", "opera", "soundcloud", "spotify web", "zing mp3", "nhaccuatui", "twitch"]
+        return markers.contains { lower.contains($0) }
+    }
+
+    private static func simplifiedTitleForSearch(_ title: String) -> String {
+        var s = stripZeroWidth(title)
+        // Remove parenthetical qualifiers like "(Colours Version)", "[feat. ...]" for fuzzy fallback
+        s = s.replacing(/\s*[\(\[][^)\]]*[\)\]]/, with: "")
+        // Remove trailing "ft. ..." / "feat. ..."
+        s = s.replacing(/\s+(?:ft\.?|feat\.?)\s+.*$/.ignoresCase(), with: "")
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 
     private func fetchLRCLibLyricsSync(
         title: String,
@@ -1092,8 +1213,97 @@ final class MediaBridge: @unchecked Sendable {
         album: String,
         duration: Double
     ) -> [LyricLine] {
-        guard !title.isEmpty else { return [] }
+        let cleanTitle = Self.stripZeroWidth(title).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTitle.isEmpty else { return [] }
+        let usableArtist = Self.isGenericBrowserArtist(artist) ? "" : Self.cleanArtistName(artist)
+        let simpleTitle = Self.simplifiedTitleForSearch(cleanTitle)
 
+        // 1. LRCLIB exact /api/get
+        if !usableArtist.isEmpty {
+            if let exact = queryLRCLibGet(title: cleanTitle, artist: usableArtist, album: album, duration: duration) {
+                return exact
+            }
+        }
+
+        // 2. LRCLIB structured search (track_name + artist_name)
+        if !usableArtist.isEmpty {
+            if let found = queryLRCLibSearch(
+                params: [
+                    URLQueryItem(name: "track_name", value: cleanTitle),
+                    URLQueryItem(name: "artist_name", value: usableArtist),
+                ],
+                expectedTitle: cleanTitle,
+                expectedArtist: usableArtist,
+                duration: duration
+            ) {
+                return found
+            }
+        }
+
+        // 3. LRCLIB full-text fuzzy search (q=) — handles Vietnamese diacritics, versions, collabs, and YouTube titles
+        var fuzzyQueries: [String] = []
+        if !usableArtist.isEmpty {
+            fuzzyQueries.append("\(simpleTitle.isEmpty ? cleanTitle : simpleTitle) \(usableArtist)")
+        }
+        fuzzyQueries.append(simpleTitle.isEmpty ? cleanTitle : simpleTitle)
+        let asciiTitle = Self.normalized(simpleTitle.isEmpty ? cleanTitle : simpleTitle)
+        if !asciiTitle.isEmpty && !fuzzyQueries.contains(asciiTitle) {
+            fuzzyQueries.append(asciiTitle)
+        }
+
+        for q in fuzzyQueries {
+            if let found = queryLRCLibSearch(
+                params: [URLQueryItem(name: "q", value: q)],
+                expectedTitle: simpleTitle.isEmpty ? cleanTitle : simpleTitle,
+                expectedArtist: usableArtist,
+                duration: duration
+            ) {
+                return found
+            }
+        }
+
+        // 4. iTunes Catalog Canonicalization → LRCLIB (resolves messy browser/YouTube titles to studio metadata)
+        if let canonical = resolveITunesCanonicalTrack(title: simpleTitle.isEmpty ? cleanTitle : cleanTitle, artist: usableArtist) {
+            if let exact = queryLRCLibGet(
+                title: canonical.title,
+                artist: canonical.artist,
+                album: canonical.album,
+                duration: canonical.duration > 1 ? canonical.duration : duration
+            ) {
+                return exact
+            }
+            if let found = queryLRCLibSearch(
+                params: [URLQueryItem(name: "q", value: "\(canonical.title) \(canonical.artist)")],
+                expectedTitle: canonical.title,
+                expectedArtist: canonical.artist,
+                duration: canonical.duration > 1 ? canonical.duration : duration
+            ) {
+                return found
+            }
+        }
+
+        // 5. NetEase Cloud Music Public API fallback (strong international & Asian synced-LRC coverage)
+        let neteaseQuery = usableArtist.isEmpty
+            ? (simpleTitle.isEmpty ? cleanTitle : simpleTitle)
+            : "\(simpleTitle.isEmpty ? cleanTitle : simpleTitle) \(usableArtist)"
+        if let netease = fetchNetEaseLyricsSync(
+            query: neteaseQuery,
+            expectedTitle: simpleTitle.isEmpty ? cleanTitle : cleanTitle,
+            expectedArtist: usableArtist,
+            duration: duration
+        ) {
+            return netease
+        }
+
+        return []
+    }
+
+    private func queryLRCLibGet(
+        title: String,
+        artist: String,
+        album: String,
+        duration: Double
+    ) -> [LyricLine]? {
         var getComps = URLComponents(string: "https://lrclib.net/api/get")!
         var items = [
             URLQueryItem(name: "track_name", value: title),
@@ -1105,42 +1315,187 @@ final class MediaBridge: @unchecked Sendable {
         }
         getComps.queryItems = items
 
-        if let url = getComps.url,
-           let data = fetchURLDataSync(url.absoluteString),
-           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            let parsed = Self.extractLRCLibObject(json)
-            if !parsed.isEmpty { return parsed }
+        guard let url = getComps.url,
+              let data = fetchURLDataSync(url.absoluteString),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        let parsed = Self.extractLRCLibObject(json)
+        return parsed.isEmpty ? nil : parsed
+    }
+
+    private func queryLRCLibSearch(
+        params: [URLQueryItem],
+        expectedTitle: String,
+        expectedArtist: String,
+        duration: Double
+    ) -> [LyricLine]? {
+        var searchComps = URLComponents(string: "https://lrclib.net/api/search")!
+        searchComps.queryItems = params
+        guard let url = searchComps.url,
+              let data = fetchURLDataSync(url.absoluteString),
+              let array = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
+              !array.isEmpty else {
+            return nil
         }
 
-        var searchComps = URLComponents(string: "https://lrclib.net/api/search")!
-        searchComps.queryItems = [
-            URLQueryItem(name: "track_name", value: title),
-            URLQueryItem(name: "artist_name", value: artist),
-        ]
-        if let url = searchComps.url,
-           let data = fetchURLDataSync(url.absoluteString),
-           let array = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
-           !array.isEmpty {
-            let normArtist = Self.normalized(artist)
-            let ranked = array.sorted { a, b in
-                func score(_ obj: [String: Any]) -> Double {
-                    var s = 0.0
-                    let hasSynced = (obj["syncedLyrics"] as? String)?.isEmpty == false
-                    if hasSynced { s += 20 }
-                    let rArtist = Self.normalized(obj["artistName"] as? String ?? "")
-                    if !normArtist.isEmpty && (rArtist == normArtist || rArtist.contains(normArtist)) { s += 15 }
-                    let d = obj["duration"] as? Double ?? duration
-                    s -= min(10, abs(d - duration) / 5.0)
-                    return s
+        let normExpectedTitle = Self.normalized(expectedTitle)
+        let normExpectedArtist = Self.normalized(expectedArtist)
+
+        let scored: [(obj: [String: Any], score: Double)] = array.compactMap { obj in
+            let rTitle = Self.normalized(Self.stripZeroWidth(obj["trackName"] as? String ?? ""))
+            let rArtist = Self.normalized(Self.stripZeroWidth(obj["artistName"] as? String ?? ""))
+            let titleScore = Self.titleSimilarity(normExpectedTitle, rTitle)
+            // Require meaningful title overlap so fuzzy queries never return an unrelated song.
+            guard titleScore >= 0.45 else { return nil }
+
+            var s = titleScore * 30.0
+            let hasSynced = (obj["syncedLyrics"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            if hasSynced { s += 24.0 }
+            if !normExpectedArtist.isEmpty {
+                if rArtist == normExpectedArtist || rArtist.contains(normExpectedArtist) || normExpectedArtist.contains(rArtist) {
+                    s += 18.0
                 }
-                return score(a) > score(b)
             }
-            for candidate in ranked {
-                let parsed = Self.extractLRCLibObject(candidate)
-                if !parsed.isEmpty { return parsed }
+            if let d = obj["duration"] as? Double, d > 1, duration > 1 {
+                s -= min(12.0, abs(d - duration) / 6.0)
+            }
+            return (obj, s)
+        }.sorted { $0.score > $1.score }
+
+        for entry in scored {
+            let parsed = Self.extractLRCLibObject(entry.obj)
+            if !parsed.isEmpty { return parsed }
+        }
+        return nil
+    }
+
+    private func resolveITunesCanonicalTrack(
+        title: String,
+        artist: String
+    ) -> (title: String, artist: String, album: String, duration: Double)? {
+        let term = artist.isEmpty ? title : "\(title) \(artist)"
+        var comps = URLComponents(string: "https://itunes.apple.com/search")!
+        comps.queryItems = [
+            URLQueryItem(name: "term", value: term),
+            URLQueryItem(name: "entity", value: "song"),
+            URLQueryItem(name: "country", value: Locale.current.region?.identifier.lowercased() ?? "vn"),
+            URLQueryItem(name: "limit", value: "5"),
+        ]
+        guard let url = comps.url,
+              let data = fetchURLDataSync(url.absoluteString),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let results = json["results"] as? [[String: Any]] else {
+            return nil
+        }
+
+        let normTitle = Self.normalized(title)
+        let normArtist = Self.normalized(artist)
+
+        var best: (title: String, artist: String, album: String, duration: Double, score: Double)?
+        for item in results {
+            guard let tName = item["trackName"] as? String,
+                  let aName = item["artistName"] as? String else { continue }
+            let sim = Self.titleSimilarity(normTitle, Self.normalized(tName))
+            guard sim >= 0.45 else { continue }
+            var score = sim * 20.0
+            let normA = Self.normalized(aName)
+            if !normArtist.isEmpty && (normA.contains(normArtist) || normArtist.contains(normA)) {
+                score += 12.0
+            }
+            let dur = (item["trackTimeMillis"] as? Double ?? 0) / 1000.0
+            let album = item["collectionName"] as? String ?? ""
+            if best == nil || score > best!.score {
+                best = (tName, aName, album, dur, score)
             }
         }
-        return []
+        return best.map { ($0.title, $0.artist, $0.album, $0.duration) }
+    }
+
+    private func fetchNetEaseLyricsSync(
+        query: String,
+        expectedTitle: String,
+        expectedArtist: String,
+        duration: Double
+    ) -> [LyricLine]? {
+        var comps = URLComponents(string: "https://music.163.com/api/search/get")!
+        comps.queryItems = [
+            URLQueryItem(name: "s", value: query),
+            URLQueryItem(name: "type", value: "1"),
+            URLQueryItem(name: "limit", value: "5"),
+        ]
+        guard let url = comps.url,
+              let data = fetchURLDataSync(url.absoluteString, referer: "https://music.163.com/"),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let result = json["result"] as? [String: Any],
+              let songs = result["songs"] as? [[String: Any]],
+              !songs.isEmpty else {
+            return nil
+        }
+
+        let normExpectedTitle = Self.normalized(expectedTitle)
+        let normExpectedArtist = Self.normalized(expectedArtist)
+
+        let ranked: [(id: Int, score: Double)] = songs.compactMap { song in
+            guard let sid = song["id"] as? Int,
+                  let name = song["name"] as? String else { return nil }
+            let sim = Self.titleSimilarity(normExpectedTitle, Self.normalized(name))
+            guard sim >= 0.45 else { return nil }
+            var s = sim * 25.0
+            if let artists = song["artists"] as? [[String: Any]], !normExpectedArtist.isEmpty {
+                let names = artists.compactMap { $0["name"] as? String }.map(Self.normalized)
+                if names.contains(where: { $0.contains(normExpectedArtist) || normExpectedArtist.contains($0) }) {
+                    s += 15.0
+                }
+            }
+            if let durMs = song["duration"] as? Double, durMs > 1000, duration > 1 {
+                s -= min(10.0, abs(durMs / 1000.0 - duration) / 6.0)
+            }
+            return (sid, s)
+        }.sorted { $0.score > $1.score }
+
+        for candidate in ranked.prefix(2) {
+            let lrcURL = "https://music.163.com/api/song/lyric?id=\(candidate.id)&lv=1"
+            guard let lrcData = fetchURLDataSync(lrcURL, referer: "https://music.163.com/"),
+                  let lrcJson = try? JSONSerialization.jsonObject(with: lrcData) as? [String: Any],
+                  let lrcObj = lrcJson["lrc"] as? [String: Any],
+                  let rawLRC = lrcObj["lyric"] as? String,
+                  !rawLRC.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                continue
+            }
+            let parsed = Self.parseLyrics(rawLRC).filter { !Self.isNetEaseCreditLine($0.text) }
+            if parsed.count >= 4 {
+                return parsed.enumerated().map {
+                    LyricLine(
+                        id: $0.offset,
+                        time: $0.element.time,
+                        text: $0.element.text,
+                        endTime: $0.element.endTime,
+                        words: $0.element.words,
+                        isInstrumental: $0.element.isInstrumental
+                    )
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func isNetEaseCreditLine(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        let prefixes = ["作词", "作曲", "编曲", "制作人", "混音", "母带", "录音", "和声", "吉他", "监制", "出品", "纯音乐"]
+        return prefixes.contains { trimmed.hasPrefix($0) }
+    }
+
+    private static func titleSimilarity(_ a: String, _ b: String) -> Double {
+        guard !a.isEmpty && !b.isEmpty else { return 0 }
+        if a == b { return 1.0 }
+        if a.contains(b) || b.contains(a) { return 0.90 }
+        let tokensA = Set(a.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { $0.count >= 2 })
+        let tokensB = Set(b.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { $0.count >= 2 })
+        guard !tokensA.isEmpty && !tokensB.isEmpty else { return 0 }
+        let overlap = Double(tokensA.intersection(tokensB).count)
+        let denom = Double(min(tokensA.count, tokensB.count))
+        return overlap / max(1, denom)
     }
 
     private static func extractLRCLibObject(_ json: [String: Any]) -> [LyricLine] {
@@ -1156,36 +1511,131 @@ final class MediaBridge: @unchecked Sendable {
 
     static func parseLyrics(_ raw: String) -> [LyricLine] {
         let rawLines = raw.components(separatedBy: .newlines)
-        var timed: [(Double, String)] = []
+        var offsetSeconds = 0.0
+        var timedEntries: [(time: Double, text: String, words: [LyricWord], isBreak: Bool)] = []
         var plain: [String] = []
-        let pattern = /^\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\]\s*(.*)$/
+
+        let leadingTagPattern = /^\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]\s*/
+        let offsetPattern = /^\[offset:\s*([+-]?\d+)\s*\]$/
+        let metaPattern = /^\[[a-zA-Z]{2,8}:.*\]$/
+        let inlineWordPattern = /<(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?>([^<]*)/
+
+        func parseTime(_ m: Substring, _ s: Substring, _ fracSub: Substring?) -> Double {
+            let minutes = Double(m) ?? 0
+            let seconds = Double(s) ?? 0
+            let fracStr = fracSub.map(String.init) ?? ""
+            let frac: Double
+            switch fracStr.count {
+            case 1: frac = (Double(fracStr) ?? 0) / 10.0
+            case 2: frac = (Double(fracStr) ?? 0) / 100.0
+            case 3: frac = (Double(fracStr) ?? 0) / 1000.0
+            default: frac = 0
+            }
+            return minutes * 60 + seconds + frac
+        }
 
         for line in rawLines {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             guard !trimmed.isEmpty else { continue }
-            if let match = trimmed.firstMatch(of: pattern) {
-                let minutes = Double(match.1) ?? 0
-                let seconds = Double(match.2) ?? 0
-                let fracStr = match.3.map(String.init) ?? ""
-                let frac: Double
-                switch fracStr.count {
-                case 1: frac = (Double(fracStr) ?? 0) / 10.0
-                case 2: frac = (Double(fracStr) ?? 0) / 100.0
-                case 3: frac = (Double(fracStr) ?? 0) / 1000.0
-                default: frac = 0
+
+            if let offsetMatch = trimmed.firstMatch(of: offsetPattern.ignoresCase()) {
+                offsetSeconds = (Double(offsetMatch.1) ?? 0) / 1000.0
+                continue
+            }
+
+            var remainder = trimmed[...]
+            var timestamps: [Double] = []
+            while let match = remainder.firstMatch(of: leadingTagPattern) {
+                timestamps.append(parseTime(match.1, match.2, match.3))
+                remainder = remainder[match.range.upperBound...]
+            }
+
+            if !timestamps.isEmpty {
+                let rawBody = String(remainder).trimmingCharacters(in: .whitespaces)
+                if rawBody.isEmpty {
+                    for ts in timestamps {
+                        timedEntries.append((max(0, ts + offsetSeconds), "", [], true))
+                    }
+                    continue
                 }
-                let text = String(match.4).trimmingCharacters(in: .whitespaces)
-                if !text.isEmpty {
-                    timed.append((minutes * 60 + seconds + frac, text))
+
+                // Support Enhanced LRC word timestamps like <00:12.30>Hello <00:12.70>world
+                let inlineMatches = rawBody.matches(of: inlineWordPattern)
+                var parsedWords: [LyricWord] = []
+                var cleanText = rawBody
+                if !inlineMatches.isEmpty {
+                    var combined = ""
+                    for (wIdx, wm) in inlineMatches.enumerated() {
+                        let wTime = max(0, parseTime(wm.1, wm.2, wm.3) + offsetSeconds)
+                        let fragment = String(wm.4)
+                        combined += fragment
+                        let trimmedWord = fragment.trimmingCharacters(in: .whitespaces)
+                        if !trimmedWord.isEmpty {
+                            parsedWords.append(LyricWord(id: wIdx, time: wTime, text: trimmedWord))
+                        }
+                    }
+                    let stripped = combined.trimmingCharacters(in: .whitespaces)
+                    if !stripped.isEmpty {
+                        cleanText = stripped
+                    }
                 }
+
+                // Skip decorative instrumental markers like "♪" or "..." if standalone
+                let isSymbolBreak = cleanText == "♪" || cleanText == "♫" || cleanText == "..." || cleanText == "…"
+                for ts in timestamps {
+                    let adjusted = max(0, ts + offsetSeconds)
+                    // Only attach inline words when single timestamp (multi-tag chorus shares text)
+                    let words = timestamps.count == 1 ? parsedWords : []
+                    timedEntries.append((adjusted, isSymbolBreak ? "" : cleanText, words, isSymbolBreak))
+                }
+            } else if trimmed.firstMatch(of: metaPattern) != nil {
+                continue
             } else {
                 plain.append(trimmed)
             }
         }
 
-        if !timed.isEmpty {
-            timed.sort { $0.0 < $1.0 }
-            return timed.enumerated().map { LyricLine(id: $0.offset, time: $0.element.0, text: $0.element.1) }
+        if !timedEntries.isEmpty {
+            timedEntries.sort { a, b in
+                if a.time != b.time { return a.time < b.time }
+                return !a.isBreak && b.isBreak
+            }
+
+            var result: [LyricLine] = []
+            for idx in timedEntries.indices {
+                let entry = timedEntries[idx]
+                if entry.isBreak {
+                    // Use break timestamp to cap the previous lyric line's endTime.
+                    if let last = result.popLast(), last.endTime == nil {
+                        result.append(
+                            LyricLine(
+                                id: last.id,
+                                time: last.time,
+                                text: last.text,
+                                endTime: max(last.time ?? entry.time, entry.time),
+                                words: last.words,
+                                isInstrumental: last.isInstrumental
+                            )
+                        )
+                    }
+                    continue
+                }
+                let nextTime: Double? = (idx + 1 < timedEntries.count) ? timedEntries[idx + 1].time : nil
+                let computedEnd: Double? = nextTime.map { max(entry.time + 0.3, $0) }
+                result.append(
+                    LyricLine(
+                        id: result.count,
+                        time: entry.time,
+                        text: entry.text,
+                        endTime: computedEnd,
+                        words: entry.words,
+                        isInstrumental: false
+                    )
+                )
+            }
+            if !result.isEmpty {
+                return result
+            }
         }
         return plain.enumerated().map { LyricLine(id: $0.offset, time: nil, text: $0.element) }
     }
@@ -1195,7 +1645,7 @@ final class MediaBridge: @unchecked Sendable {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func fetchURLDataSync(_ urlString: String) -> Data? {
+    private func fetchURLDataSync(_ urlString: String, referer: String? = nil) -> Data? {
         guard let url = URL(string: urlString), url.scheme == "https" || url.scheme == "http" else {
             return nil
         }
@@ -1205,7 +1655,10 @@ final class MediaBridge: @unchecked Sendable {
         let box = DataBox()
         let sem = DispatchSemaphore(value: 0)
         var req = URLRequest(url: url, timeoutInterval: 3.5)
-        req.setValue("NowPlaying/1.0 (macOS Portal)", forHTTPHeaderField: "User-Agent")
+        req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) NowPlaying/1.0", forHTTPHeaderField: "User-Agent")
+        if let referer {
+            req.setValue(referer, forHTTPHeaderField: "Referer")
+        }
         URLSession.shared.dataTask(with: req) { data, response, _ in
             if let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) {
                 box.data = data

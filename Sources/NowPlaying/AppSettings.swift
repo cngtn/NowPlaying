@@ -40,7 +40,7 @@ struct MediaBridgeConfig: Sendable, Equatable {
 /// Manages a standard per-user LaunchAgent plist in ~/Library/LaunchAgents
 /// so Launch at Login works reliably for /Applications/NowPlaying.app.
 enum LaunchAtLoginManager {
-    static let label = "com.cngtnn.nowplaying"
+    static let label = "com.cngtnn.NowPlayingBar"
 
     static var plistURL: URL {
         FileManager.default.homeDirectoryForCurrentUser

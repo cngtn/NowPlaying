@@ -1,6 +1,131 @@
 import AppKit
 import SwiftUI
 
+struct ArtworkPalette: Equatable, Sendable {
+    let primary: Color
+    let secondary: Color
+    let accent: Color
+
+    static let fallback = ArtworkPalette(
+        primary: Color(red: 0.45, green: 0.32, blue: 0.78),
+        secondary: Color(red: 0.18, green: 0.44, blue: 0.76),
+        accent: Color(red: 0.88, green: 0.46, blue: 0.52)
+    )
+
+    static func demo(for index: Int) -> ArtworkPalette {
+        switch ((index % 3) + 3) % 3 {
+        case 0: // Amber Coast
+            return ArtworkPalette(
+                primary: Color(red: 0.91, green: 0.42, blue: 0.25),
+                secondary: Color(red: 0.62, green: 0.20, blue: 0.30),
+                accent: Color(red: 1.00, green: 0.68, blue: 0.41)
+            )
+        case 1: // Blue Hour
+            return ArtworkPalette(
+                primary: Color(red: 0.39, green: 0.42, blue: 0.87),
+                secondary: Color(red: 0.20, green: 0.23, blue: 0.70),
+                accent: Color(red: 0.57, green: 0.53, blue: 0.96)
+            )
+        default: // High Meadow
+            return ArtworkPalette(
+                primary: Color(red: 0.31, green: 0.56, blue: 0.33),
+                secondary: Color(red: 0.07, green: 0.38, blue: 0.33),
+                accent: Color(red: 0.65, green: 0.78, blue: 0.32)
+            )
+        }
+    }
+
+    static func extract(from image: NSImage) -> ArtworkPalette {
+        let side = 12
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: side,
+            pixelsHigh: side,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: side * 4,
+            bitsPerPixel: 32
+        ) else {
+            return .fallback
+        }
+
+        NSGraphicsContext.saveGraphicsState()
+        if let ctx = NSGraphicsContext(bitmapImageRep: rep) {
+            NSGraphicsContext.current = ctx
+            ctx.imageInterpolation = .low
+            image.draw(
+                in: NSRect(x: 0, y: 0, width: side, height: side),
+                from: .zero,
+                operation: .copy,
+                fraction: 1
+            )
+        }
+        NSGraphicsContext.restoreGraphicsState()
+
+        struct Sample {
+            let r: Double
+            let g: Double
+            let b: Double
+            let sat: Double
+            let lum: Double
+            let score: Double
+        }
+
+        var samples: [Sample] = []
+        samples.reserveCapacity(side * side)
+
+        for y in 0..<side {
+            for x in 0..<side {
+                guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
+                let r = Double(c.redComponent)
+                let g = Double(c.greenComponent)
+                let b = Double(c.blueComponent)
+                let maxV = max(r, g, b)
+                let minV = min(r, g, b)
+                let sat = maxV > 0.001 ? (maxV - minV) / maxV : 0
+                let lum = 0.299 * r + 0.587 * g + 0.114 * b
+                guard lum > 0.10 && lum < 0.92 else { continue }
+                // Prefer vivid mid-bright tones that glow gracefully on dark Liquid Glass
+                let score = (sat * 1.45) + (1.0 - abs(lum - 0.52)) * 0.55
+                samples.append(Sample(r: r, g: g, b: b, sat: sat, lum: lum, score: score))
+            }
+        }
+
+        guard !samples.isEmpty else { return .fallback }
+        samples.sort { $0.score > $1.score }
+
+        func boost(_ s: Sample) -> Color {
+            let avg = (s.r + s.g + s.b) / 3.0
+            let satGain = s.sat < 0.25 ? 1.15 : 1.28
+            let r = min(1, max(0.08, avg + (s.r - avg) * satGain))
+            let g = min(1, max(0.08, avg + (s.g - avg) * satGain))
+            let b = min(1, max(0.08, avg + (s.b - avg) * satGain))
+            return Color(red: r, green: g, blue: b)
+        }
+
+        let first = samples[0]
+        let second = samples.first { s in
+            let dist = abs(s.r - first.r) + abs(s.g - first.g) + abs(s.b - first.b)
+            return dist > 0.42
+        } ?? samples[min(samples.count - 1, samples.count / 3)]
+
+        let third = samples.first { s in
+            let d1 = abs(s.r - first.r) + abs(s.g - first.g) + abs(s.b - first.b)
+            let d2 = abs(s.r - second.r) + abs(s.g - second.g) + abs(s.b - second.b)
+            return d1 > 0.35 && d2 > 0.35
+        } ?? samples[min(samples.count - 1, (samples.count * 2) / 3)]
+
+        return ArtworkPalette(
+            primary: boost(first),
+            secondary: boost(second),
+            accent: boost(third)
+        )
+    }
+}
+
 @MainActor @Observable final class Player {
     struct Song {
         let id: String
@@ -17,10 +142,16 @@ import SwiftUI
             artist: "Evening Swim",
             duration: 218,
             lines: [
-                LyricLine(id: 0, time: nil, text: "A little farther down the shore"),
-                LyricLine(id: 1, time: nil, text: "We let the daylight run"),
-                LyricLine(id: 2, time: nil, text: "You traced a path along the sand"),
-                LyricLine(id: 3, time: nil, text: "A road back to the sun"),
+                LyricLine(id: 0, time: 3.5, text: "A little farther down the shore", endTime: 7.4),
+                LyricLine(id: 1, time: 7.5, text: "We let the golden daylight run", endTime: 11.4),
+                LyricLine(id: 2, time: 11.5, text: "You traced a path along the sand", endTime: 15.6),
+                LyricLine(id: 3, time: 15.8, text: "A quiet road back to the sun", endTime: 20.0),
+                LyricLine(id: 4, time: 26.5, text: "Salt air rising off the tide", endTime: 30.8),
+                LyricLine(id: 5, time: 31.0, text: "Warm reflections on the glass", endTime: 35.4),
+                LyricLine(id: 6, time: 35.6, text: "Every wave pulls back the noise", endTime: 40.0),
+                LyricLine(id: 7, time: 40.2, text: "Holding moments while they last", endTime: 45.2),
+                LyricLine(id: 8, time: 45.5, text: "Stay until the harbor glows", endTime: 50.4),
+                LyricLine(id: 9, time: 50.6, text: "Amber fading into night", endTime: 56.0),
             ]
         ),
         Song(
@@ -29,10 +160,14 @@ import SwiftUI
             artist: "North Station",
             duration: 195,
             lines: [
-                LyricLine(id: 0, time: nil, text: "The last train rolls beneath us"),
-                LyricLine(id: 1, time: nil, text: "The sky turns cobalt blue"),
-                LyricLine(id: 2, time: nil, text: "A thousand little windows"),
-                LyricLine(id: 3, time: nil, text: "And one I know is you"),
+                LyricLine(id: 0, time: 3.2, text: "The last train rolls beneath the bridge", endTime: 7.4),
+                LyricLine(id: 1, time: 7.6, text: "The evening sky turns cobalt blue", endTime: 11.8),
+                LyricLine(id: 2, time: 12.0, text: "A thousand softly glowing panes", endTime: 16.4),
+                LyricLine(id: 3, time: 16.6, text: "And one I know belongs to you", endTime: 21.2),
+                LyricLine(id: 4, time: 27.5, text: "Footsteps echo down the platform", endTime: 31.8),
+                LyricLine(id: 5, time: 32.0, text: "Silver rain on quiet rails", endTime: 36.2),
+                LyricLine(id: 6, time: 36.5, text: "Every signal fades to violet", endTime: 41.0),
+                LyricLine(id: 7, time: 41.2, text: "As the twilight gently sails", endTime: 46.5),
             ]
         ),
         Song(
@@ -41,10 +176,14 @@ import SwiftUI
             artist: "Field Notes",
             duration: 246,
             lines: [
-                LyricLine(id: 0, time: nil, text: "Across the hill the grasses bend"),
-                LyricLine(id: 1, time: nil, text: "A silver ripple in the green"),
-                LyricLine(id: 2, time: nil, text: "We stay until the swallows turn"),
-                LyricLine(id: 3, time: nil, text: "And lose the path between"),
+                LyricLine(id: 0, time: 3.4, text: "Across the hill the grasses bend", endTime: 7.8),
+                LyricLine(id: 1, time: 8.0, text: "A silver ripple in the green", endTime: 12.2),
+                LyricLine(id: 2, time: 12.4, text: "We stay until the swallows turn", endTime: 16.8),
+                LyricLine(id: 3, time: 17.0, text: "And lose the quiet path between", endTime: 21.8),
+                LyricLine(id: 4, time: 28.0, text: "Shadows stretch along the ridge", endTime: 32.5),
+                LyricLine(id: 5, time: 32.8, text: "Wind is humming through the pines", endTime: 37.2),
+                LyricLine(id: 6, time: 37.5, text: "Nothing left to hurry toward", endTime: 42.0),
+                LyricLine(id: 7, time: 42.2, text: "Only open sky and time", endTime: 47.5),
             ]
         ),
     ]
@@ -101,6 +240,7 @@ import SwiftUI
     private(set) var liveQueue: [LiveQueueEntry] = []
     private(set) var recentHistory: [LiveQueueEntry] = []
     private(set) var artworkByTrackID: [String: NSImage] = [:]
+    private(set) var paletteByTrackID: [String: ArtworkPalette] = [:]
     private(set) var currentArtwork: NSImage?
     private(set) var previousArtwork: NSImage?
     private(set) var flipToken = 0
@@ -130,6 +270,16 @@ import SwiftUI
         isLiveActive ? currentArtwork : nil
     }
 
+    var currentPalette: ArtworkPalette {
+        if isLiveActive {
+            if let cached = paletteByTrackID[liveTrackID] {
+                return cached
+            }
+            return .fallback
+        }
+        return .demo(for: index)
+    }
+
     var displayedPreviousArtwork: NSImage? {
         isLiveActive ? previousArtwork : nil
     }
@@ -143,11 +293,25 @@ import SwiftUI
         artworkByTrackID[trackID]
     }
 
-    func activeLyricIndex() -> Int? {
+    var hasSyncedLyrics: Bool {
+        song.lines.first?.time != nil
+    }
+
+    func livePlaybackTime(at date: Date) -> Double {
+        guard playing, !scrubbing else { return elapsed }
+        let dt = max(0, min(1.5, date.timeIntervalSince(lastTick)))
+        return min(duration, elapsed + dt)
+    }
+
+    func activeLyricIndex(at time: Double) -> Int? {
         let lines = song.lines
         guard !lines.isEmpty else { return nil }
-        if lines.first?.time != nil {
-            let t = elapsed + 0.25
+        if let firstTime = lines.first?.time {
+            // Slight 0.14s visual anticipation so the spring cascade lands right on the downbeat.
+            let t = time + 0.14
+            if firstTime >= 2.2 && t < firstTime {
+                return nil
+            }
             var active: Int?
             for (idx, line) in lines.enumerated() {
                 if let lineTime = line.time, lineTime <= t {
@@ -158,7 +322,11 @@ import SwiftUI
             }
             return active ?? 0
         }
-        return min(lines.count - 1, max(0, Int(elapsed / max(1, duration) * Double(lines.count))))
+        return nil
+    }
+
+    func activeLyricIndex() -> Int? {
+        activeLyricIndex(at: elapsed)
     }
 
     // MARK: - Live system media sync
@@ -196,6 +364,7 @@ import SwiftUI
 
     func clearMediaCache() {
         artworkByTrackID.removeAll()
+        paletteByTrackID.removeAll()
         currentArtwork = nil
         previousArtwork = nil
         artworkRevision += 1
@@ -209,8 +378,12 @@ import SwiftUI
     private func cacheArtwork(_ image: NSImage, for trackID: String) {
         if artworkByTrackID.count >= 50, let oldest = artworkByTrackID.keys.first {
             artworkByTrackID.removeValue(forKey: oldest)
+            paletteByTrackID.removeValue(forKey: oldest)
         }
         artworkByTrackID[trackID] = image
+        if paletteByTrackID[trackID] == nil {
+            paletteByTrackID[trackID] = ArtworkPalette.extract(from: image)
+        }
     }
 
     private func apply(_ snapshot: MediaSnapshot?) {

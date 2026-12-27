@@ -249,6 +249,145 @@ struct PlaybackBars: View {
     }
 }
 
+// Apple HIG macOS 26 Liquid Glass floating capsule tab bar.
+// Applies .glassEffect directly to the active tab inside GlassEffectContainer
+// so the label renders inside NSGlassEffectView's contentView (never occluded)
+// and morphs natively via glassEffectID.
+private struct LiquidGlassTabBar: View {
+    @Binding var showLyrics: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var glassNamespace
+    @State private var hoveredTab: Bool?
+    @State private var isDragging = false
+    @State private var dragTargetLyrics: Bool?
+
+    private static let barWidth: CGFloat = 212
+    private static let barHeight: CGFloat = 32
+    private static let inset: CGFloat = 3
+
+    private var thumbWidth: CGFloat {
+        (Self.barWidth - Self.inset * 2) / 2
+    }
+
+    private var thumbHeight: CGFloat {
+        Self.barHeight - Self.inset * 2
+    }
+
+    private var activeLyrics: Bool {
+        dragTargetLyrics ?? showLyrics
+    }
+
+    var body: some View {
+        GlassEffectContainer(spacing: 0) {
+            HStack(spacing: 0) {
+                tabItem(title: "Queue", symbol: "list.bullet", isLyricsTab: false)
+                tabItem(title: "Lyrics", symbol: "quote.bubble", isLyricsTab: true)
+            }
+            .padding(Self.inset)
+        }
+        .frame(width: Self.barWidth, height: Self.barHeight)
+        .background {
+            Capsule()
+                .fill(.black.opacity(0.22))
+                .overlay {
+                    Capsule()
+                        .fill(.white.opacity(0.05))
+                }
+                .overlay {
+                    Capsule()
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [.white.opacity(0.18), .white.opacity(0.05)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            ),
+                            lineWidth: 0.5
+                        )
+                }
+        }
+        .contentShape(Capsule())
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { value in
+                    let candidate = value.location.x >= Self.barWidth / 2
+                    if abs(value.translation.width) > 4 {
+                        if !isDragging {
+                            withAnimation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.78)) {
+                                isDragging = true
+                            }
+                        }
+                        if dragTargetLyrics != candidate {
+                            withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.78)) {
+                                dragTargetLyrics = candidate
+                            }
+                        }
+                    }
+                }
+                .onEnded { value in
+                    let targetLyrics = dragTargetLyrics ?? (value.location.x >= Self.barWidth / 2)
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.78)) {
+                        isDragging = false
+                        dragTargetLyrics = nil
+                        if showLyrics != targetLyrics {
+                            showLyrics = targetLyrics
+                        }
+                    }
+                }
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Details tabs")
+    }
+
+    @ViewBuilder
+    private func tabItem(title: String, symbol: String, isLyricsTab: Bool) -> some View {
+        let isSelected = activeLyrics == isLyricsTab
+        let isHovered = hoveredTab == isLyricsTab
+        let fgOpacity = isSelected ? 1.0 : (isHovered ? 0.90 : 0.64)
+
+        let label = HStack(spacing: 5) {
+            Image(systemName: symbol)
+                .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+            Text(title)
+                .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
+        }
+        .foregroundStyle(Color.white.opacity(fgOpacity))
+        .frame(width: thumbWidth, height: thumbHeight)
+        .contentShape(Capsule())
+
+        Group {
+            if isSelected {
+                label
+                    .glassEffect(
+                        .regular
+                            .tint(.white.opacity(isDragging ? 0.22 : 0.14))
+                            .interactive(),
+                        in: .capsule
+                    )
+                    .glassEffectID("liquidTabLens", in: glassNamespace)
+                    .scaleEffect(isDragging && !reduceMotion ? 1.04 : 1.0)
+            } else {
+                label
+            }
+        }
+        .onHover { hovering in
+            if hovering {
+                hoveredTab = isLyricsTab
+            } else if hoveredTab == isLyricsTab {
+                hoveredTab = nil
+            }
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: fgOpacity)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction {
+            withAnimation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.78)) {
+                showLyrics = isLyricsTab
+            }
+        }
+    }
+}
+
 struct NowPlaying: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @GestureState private var dragging = false
@@ -399,66 +538,21 @@ struct NowPlaying: View {
 
     private var expandedDetails: some View {
         @Bindable var player = scene.player
-        return VStack(spacing: 14) {
-            Picker("Details", selection: $player.lyrics) {
-                Text("Queue").tag(false)
-                Text("Lyrics").tag(true)
-            }
-            .labelsHidden()
-            .pickerStyle(.segmented)
+        return VStack(spacing: 8) {
+            LiquidGlassTabBar(showLyrics: $player.lyrics)
+                .zIndex(2)
 
-            if player.lyrics && player.song.lines.isEmpty {
-                Text("Lyrics unavailable")
-                    .foregroundStyle(.secondary)
-                    .padding(.top, 36)
-            } else if player.lyrics {
-                let activeLine = player.activeLyricIndex()
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        VStack(spacing: 10) {
-                            ForEach(player.song.lines) { line in
-                                let isActive = line.id == activeLine
-                                Button {
-                                    if let t = line.time {
-                                        player.seek(to: t)
-                                        player.commitSeek()
-                                    }
-                                } label: {
-                                    Text(line.text)
-                                        .font(.system(size: isActive ? 16 : 15, weight: isActive ? .semibold : .medium))
-                                        .multilineTextAlignment(.center)
-                                        .foregroundStyle(isActive ? .white : .white.opacity(0.45))
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 2)
-                                        .contentShape(Rectangle())
-                                }
-                                .disabled(line.time == nil)
-                                .id(line.id)
-                            }
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                    }
-                    .scrollIndicators(.never)
-                    .frame(maxHeight: 205)
-                    .onChange(of: activeLine) { _, newLine in
-                        guard let newLine else { return }
-                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.35)) {
-                            proxy.scrollTo(newLine, anchor: .center)
-                        }
-                    }
-                    .onAppear {
-                        if let activeLine {
-                            proxy.scrollTo(activeLine, anchor: .center)
-                        }
-                    }
-                }
+            if player.lyrics {
+                AppleMusicLyricsView(scene: scene)
+                    .zIndex(0)
+                    .transition(.opacity)
             } else if player.isLiveActive {
                 let entries = player.displayedQueue
                 if entries.isEmpty {
                     Text("No upcoming tracks")
                         .foregroundStyle(.secondary)
                         .padding(.top, 36)
+                        .padding(.horizontal, 20)
                 } else {
                     VStack(alignment: .leading, spacing: 8) {
                         if !player.hasLivePlaylistQueue {
@@ -498,28 +592,32 @@ struct NowPlaying: View {
                         .scrollIndicators(.never)
                         .frame(maxHeight: player.hasLivePlaylistQueue ? 205 : 184)
                     }
+                    .padding(.horizontal, 20)
                 }
             } else {
-                ForEach(player.songs.indices, id: \.self) { i in
-                    Button {
-                        player.select(i)
-                    } label: {
-                        HStack(spacing: 12) {
-                            Cover(index: i, size: 40)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(player.songs[i].title).fontWeight(.medium)
-                                Text(player.songs[i].artist).foregroundStyle(.secondary)
+                VStack(spacing: 12) {
+                    ForEach(player.songs.indices, id: \.self) { i in
+                        Button {
+                            player.select(i)
+                        } label: {
+                            HStack(spacing: 12) {
+                                Cover(index: i, size: 40)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(player.songs[i].title).fontWeight(.medium)
+                                    Text(player.songs[i].artist).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if i == player.index { Image(systemName: "waveform") }
+                                Text(clockText(player.songs[i].duration)).foregroundStyle(.secondary)
                             }
-                            Spacer()
-                            if i == player.index { Image(systemName: "waveform") }
-                            Text(clockText(player.songs[i].duration)).foregroundStyle(.secondary)
+                            .contentShape(Rectangle())
                         }
-                        .contentShape(Rectangle())
                     }
                 }
+                .padding(.horizontal, 20)
             }
         }
-        .padding(.horizontal, 20)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: player.lyrics)
         .opacity(scene.expansion)
     }
 
@@ -534,9 +632,12 @@ struct NowPlaying: View {
             .frame(width: PlayerLayout.width, height: 77)
             .offset(x: 9, y: 3.5)
             scrubber.offset(x: 0.5)
+                .zIndex(2)
             controls.offset(y: 2)
+                .zIndex(2)
             Color.clear.frame(height: PlayerLayout.compactHeight - 155)
             expandedDetails
+                .zIndex(1)
         }
         .fixedSize(horizontal: false, vertical: true)
     }
