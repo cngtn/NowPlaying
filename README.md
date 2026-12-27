@@ -17,6 +17,10 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-34C759?style=flat" alt="MIT License"></a>
 </p>
 
+<p align="center">
+  <img src="assets/demo.gif" alt="NowPlaying macOS 26 Liquid Glass Menu Bar Demo" width="640">
+</p>
+
 ---
 
 ## Highlights
@@ -44,7 +48,15 @@
 
 ## Installation & Usage
 
-### Download Pre-Built App (GitHub Releases)
+### Install with Homebrew *(Recommended)*
+
+```sh
+brew install --cask cngtn/tap/nowplaying
+```
+
+*(Automatically installs the Universal macOS app and clears the Gatekeeper quarantine flag.)*
+
+### Download Pre-Built DMG (GitHub Releases)
 
 Download the latest `.dmg` installer from [GitHub Releases](https://github.com/cngtn/NowPlaying/releases/latest):
 - **`NowPlaying-<version>-universal.dmg`** — Universal binary (Apple Silicon + Intel x64) *(Recommended)*
@@ -52,6 +64,11 @@ Download the latest `.dmg` installer from [GitHub Releases](https://github.com/c
 - **`NowPlaying-<version>-x86_64.dmg`** — Intel (x64)
 
 Open the `.dmg`, drag **NowPlaying** into **Applications**, and launch it.
+
+> **Gatekeeper notice:** Because pre-built releases are ad-hoc signed (not notarized with a paid Apple Developer ID), macOS may warn *"NowPlaying is damaged / Apple cannot verify"* on first launch. Clear the quarantine attribute once:
+> ```sh
+> xattr -cr /Applications/NowPlaying.app
+> ```
 
 ### Build from Source
 

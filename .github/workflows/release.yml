@@ -95,10 +95,18 @@ jobs:
           - **\`NowPlaying-${VERSION}-x86_64.dmg\`** — Intel (x64)
           - **\`SHA256SUMS.txt\`** — SHA-256 checksums
 
-          ### Install
+          ### Install via Homebrew
+          \`\`\`sh
+          brew install --cask cngtn/tap/nowplaying
+          \`\`\`
+
+          ### Or Install Manually (DMG)
           1. Open the \`.dmg\` file and drag **NowPlaying** into **Applications**.
-          2. Launch **NowPlaying** from Applications (on first open, right-click → **Open** if Gatekeeper prompts).
-          3. Grant **Automation** / **Accessibility** permissions when prompted, and ensure **NowPlaying** is enabled under *System Settings → Menu Bar → Allow in the Menu Bar*.
+          2. Because releases are ad-hoc signed (not notarized), run once if Gatekeeper blocks opening:
+             \`\`\`sh
+             xattr -cr /Applications/NowPlaying.app
+             \`\`\`
+          3. Launch **NowPlaying** and grant **Automation** / **Accessibility** permissions when prompted (enable **NowPlaying** under *System Settings → Menu Bar → Allow in the Menu Bar* if hidden).
           EOF
           )
 
