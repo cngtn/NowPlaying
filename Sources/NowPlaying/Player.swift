@@ -272,12 +272,18 @@ import SwiftUI
         liveQueue = snapshot.queue
 
         // Don't overwrite optimistic local toggle right after a user tap.
+        // For browser Tier-B tabs (JS disabled), keep the user's local play/pause toggle
+        // until the track changes instead of resetting it to playing every poll.
         let sinceCommand = Date().timeIntervalSince(lastCommandAt)
         if sinceCommand > 0.65 {
-            playing = snapshot.isPlaying
+            if snapshot.isPlayingKnown {
+                playing = snapshot.isPlaying
+            } else if trackChanged {
+                playing = true
+            }
             liveFavorited = snapshot.isFavorited
         }
-        if !scrubbing && sinceCommand > 0.65 {
+        if !scrubbing && sinceCommand > 0.65 && (snapshot.isPlayingKnown || trackChanged) {
             let drift = Date().timeIntervalSince(snapshot.capturedAt)
             let compensated = snapshot.isPlaying ? snapshot.elapsed + max(0, drift) : snapshot.elapsed
             elapsed = min(liveDuration, max(0, compensated))

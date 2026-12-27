@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import SwiftUI
 
 @MainActor final class SettingsWindowController: NSObject, NSWindowDelegate {
@@ -81,14 +82,26 @@ private struct SettingsRootView: View {
 
             Section("System & Permissions") {
                 HStack {
-                    Button("Automation Permissions…") {
+                    Button("Automation…") {
                         openURL("x-apple.systempreferences:com.apple.preference.security?Privacy_Automation")
                     }
-                    Button("Menu Bar Settings…") {
+                    Button("Accessibility…") {
+                        let opts = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
+                        _ = AXIsProcessTrustedWithOptions(opts)
+                        openURL("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+                    }
+                    Button("Menu Bar…") {
                         openURL("x-apple.systempreferences:com.apple.ControlCenter-Settings.extension")
                     }
                     Spacer()
                 }
+                Text(
+                    AXIsProcessTrusted()
+                        ? "Accessibility: Granted (system media keys enabled for browsers & other apps)."
+                        : "Accessibility: Needed to send Play/Pause/Next/Prev media keys to browsers when JavaScript from Apple Events is off."
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
                 HStack {
                     Text("NowPlaying 1.0 · Powered by Portal")
                         .font(.caption)

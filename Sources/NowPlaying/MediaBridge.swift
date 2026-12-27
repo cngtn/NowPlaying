@@ -1,5 +1,8 @@
 import AppKit
+import ApplicationServices
 import Foundation
+import IOKit
+import IOKit.hidsystem
 
 enum MediaSource: String, Sendable, Equatable, Hashable, CaseIterable {
     case music = "Music"
@@ -59,6 +62,7 @@ struct MediaSnapshot: Sendable {
     let duration: Double
     let elapsed: Double
     let isPlaying: Bool
+    let isPlayingKnown: Bool
     let isFavorited: Bool
     let lyrics: [LyricLine]
     let artworkData: Data?
@@ -134,6 +138,7 @@ final class MediaBridge: @unchecked Sendable {
     private var cachedQueue: [LiveQueueEntry] = []
     private var browserJSDisabled: Set<MediaSource> = []
     private var activeBrowserTabs: [MediaSource: BrowserTabRef] = [:]
+    private var didPromptAccessibility = false
     private(set) var lastError: String?
 
     func fetchSnapshot(
@@ -246,6 +251,7 @@ final class MediaBridge: @unchecked Sendable {
             duration: chosen.duration,
             elapsed: chosen.elapsed,
             isPlaying: chosen.isPlaying,
+            isPlayingKnown: chosen.isPlayingKnown,
             isFavorited: chosen.isFavorited,
             lyrics: chosen.lyrics,
             artworkData: chosen.artworkData,
@@ -341,6 +347,7 @@ final class MediaBridge: @unchecked Sendable {
             duration: duration,
             elapsed: elapsed,
             isPlaying: isPlaying,
+            isPlayingKnown: true,
             isFavorited: isFavorited,
             lyrics: lyricsCache[trackID] ?? [],
             artworkData: artworkCache[trackID],
@@ -481,6 +488,7 @@ final class MediaBridge: @unchecked Sendable {
             duration: duration,
             elapsed: elapsed,
             isPlaying: isPlaying,
+            isPlayingKnown: true,
             isFavorited: false,
             lyrics: lyricsCache[trackID] ?? [],
             artworkData: artworkCache[trackID],
@@ -533,6 +541,7 @@ final class MediaBridge: @unchecked Sendable {
             duration: duration,
             elapsed: elapsed,
             isPlaying: parts[0].lowercased() == "playing",
+            isPlayingKnown: true,
             isFavorited: false,
             lyrics: [],
             artworkData: artworkCache[trackID],
@@ -570,6 +579,7 @@ final class MediaBridge: @unchecked Sendable {
             duration: duration,
             elapsed: elapsed,
             isPlaying: parts[0].lowercased() == "true",
+            isPlayingKnown: true,
             isFavorited: false,
             lyrics: lyricsCache[trackID] ?? [],
             artworkData: artworkCache[trackID],
@@ -603,6 +613,7 @@ final class MediaBridge: @unchecked Sendable {
             duration: duration,
             elapsed: elapsed,
             isPlaying: parts[0].lowercased() == "true",
+            isPlayingKnown: true,
             isFavorited: false,
             lyrics: [],
             artworkData: nil,
@@ -820,6 +831,7 @@ final class MediaBridge: @unchecked Sendable {
             duration: finalDuration,
             elapsed: min(finalDuration, max(0, domElapsed)),
             isPlaying: isPlaying,
+            isPlayingKnown: jsAvailable,
             isFavorited: false,
             lyrics: lyricsCache[trackID] ?? [],
             artworkData: artworkCache[trackID],
@@ -1254,19 +1266,31 @@ final class MediaBridge: @unchecked Sendable {
             _ = runScript("tell application \"QuickTime Player\" to set current time of document 1 to \(seconds)")
 
         case let .playPause(src) where src.isBrowser:
-            if !runBrowserJS(src, js: "(function(){var v=document.querySelector('video,audio');if(v){if(v.paused)v.play();else v.pause();}})()") {
-                postSystemMediaKey(16) // NX_KEYTYPE_PLAY
+            let js = "(function(){var b=document.querySelector('#play-pause-button,[data-testid=\"control-button-playpause\"],.playControl');if(b){b.click();return 'ok';}var els=Array.from(document.querySelectorAll('video,audio'));var v=els.find(function(e){return !e.paused&&e.readyState>0;})||els[0];if(v){if(v.paused)v.play();else v.pause();return 'ok';}return '';})()"
+            if !runBrowserJS(src, js: js) {
+                postSystemMediaKey(NX_KEYTYPE_PLAY)
             }
         case let .nextTrack(src) where src.isBrowser:
-            if !runBrowserJS(src, js: "(function(){var b=document.querySelector('.ytp-next-button,.next-button,[data-testid=\"control-button-skip-forward\"],.skipControl__next');if(b)b.click();})()") {
-                postSystemMediaKey(17) // NX_KEYTYPE_NEXT
+            let js = "(function(){var b=document.querySelector('.ytp-next-button,.next-button,[data-testid=\"control-button-skip-forward\"],.skipControl__next');if(b&&!b.disabled){b.click();return 'ok';}return '';})()"
+            if !runBrowserJS(src, js: js) {
+                // Apple keyboards emit NX_KEYTYPE_FAST (F9) for Next Track in macOS media routing.
+                postSystemMediaKey(NX_KEYTYPE_FAST)
             }
         case let .previousTrack(src) where src.isBrowser:
-            if !runBrowserJS(src, js: "(function(){var b=document.querySelector('.ytp-prev-button,.previous-button,[data-testid=\"control-button-skip-back\"],.skipControl__previous');if(b){b.click();}else{var v=document.querySelector('video,audio');if(v)v.currentTime=0;}})()") {
-                postSystemMediaKey(18) // NX_KEYTYPE_PREVIOUS
+            let js = "(function(){var v=document.querySelector('video,audio');if(v&&v.currentTime>3){v.currentTime=0;return 'ok';}var b=document.querySelector('.ytp-prev-button,.previous-button,[data-testid=\"control-button-skip-back\"],.skipControl__previous');if(b&&!b.disabled){b.click();return 'ok';}if(v){v.currentTime=0;return 'ok';}return '';})()"
+            if !runBrowserJS(src, js: js) {
+                // Apple keyboards emit NX_KEYTYPE_REWIND (F7) for Previous Track in macOS media routing.
+                postSystemMediaKey(NX_KEYTYPE_REWIND)
             }
         case let .seek(src, seconds) where src.isBrowser:
-            _ = runBrowserJS(src, js: "(function(){var v=document.querySelector('video,audio');if(v)v.currentTime=\(seconds);})()")
+            _ = runBrowserJS(src, js: "(function(){var v=document.querySelector('video,audio');if(v){v.currentTime=\(seconds);return 'ok';}return '';})()")
+
+        case .playPause(.none):
+            postSystemMediaKey(NX_KEYTYPE_PLAY)
+        case .nextTrack(.none):
+            postSystemMediaKey(NX_KEYTYPE_FAST)
+        case .previousTrack(.none):
+            postSystemMediaKey(NX_KEYTYPE_REWIND)
 
         default:
             break
@@ -1282,29 +1306,55 @@ final class MediaBridge: @unchecked Sendable {
         } else {
             script = "tell application \"\(ref.spec.appName)\" to execute tab \(ref.tabIndex) of window \(ref.windowIndex) javascript \"\(escaped)\""
         }
-        let (_, err) = runScriptWithError(script)
-        return err == nil
+        let (desc, err) = runScriptWithError(script)
+        return err == nil && desc?.stringValue == "ok"
     }
 
     private func postSystemMediaKey(_ keyCode: Int32) {
-        func post(down: Bool) {
-            let flags: UInt = down ? 0xa00 : 0xb00
-            let data1 = Int((keyCode << 16) | (down ? 0xa00 : 0xb00))
-            if let ev = NSEvent.otherEvent(
-                with: .systemDefined,
-                location: .zero,
-                modifierFlags: NSEvent.ModifierFlags(rawValue: flags),
-                timestamp: 0,
-                windowNumber: 0,
-                context: nil,
-                subtype: 8,
-                data1: data1,
-                data2: -1
-            ) {
-                ev.cgEvent?.post(tap: .cghidEventTap)
+        if !AXIsProcessTrusted() && !didPromptAccessibility {
+            didPromptAccessibility = true
+            DispatchQueue.main.async {
+                let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
+                _ = AXIsProcessTrustedWithOptions(options)
             }
         }
-        post(down: true)
-        post(down: false)
+
+        // Load public IOKit IOHIDPostEvent dynamically to avoid Swift deprecation warnings.
+        typealias HIDPostFn = @convention(c) (
+            io_connect_t,
+            UInt32,
+            IOGPoint,
+            UnsafePointer<NXEventData>,
+            UInt32,
+            IOOptionBits,
+            IOOptionBits
+        ) -> kern_return_t
+
+        guard let handle = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY),
+              let sym = dlsym(handle, "IOHIDPostEvent") else {
+            return
+        }
+        let hidPost = unsafeBitCast(sym, to: HIDPostFn.self)
+
+        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching(kIOHIDSystemClass))
+        guard service != 0 else { return }
+        defer { IOObjectRelease(service) }
+
+        var connect: io_connect_t = 0
+        guard IOServiceOpen(service, mach_task_self_, UInt32(kIOHIDParamConnectType), &connect) == KERN_SUCCESS else {
+            return
+        }
+        defer { IOServiceClose(connect) }
+
+        func send(down: Bool) {
+            var ev = NXEventData()
+            ev.compound.subType = Int16(NX_SUBTYPE_AUX_CONTROL_BUTTONS)
+            ev.compound.misc.L.0 = (keyCode << 16) | (down ? 0x0a00 : 0x0b00)
+            _ = hidPost(connect, UInt32(NX_SYSDEFINED), IOGPoint(x: 0, y: 0), &ev, UInt32(kNXEventDataVersion), 0, 0)
+        }
+
+        send(down: true)
+        usleep(15_000)
+        send(down: false)
     }
 }

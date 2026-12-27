@@ -18,7 +18,11 @@ let package = Package(
             dependencies: [
                 .product(name: "Portal", package: "Portal"),
             ],
-            path: "Sources/NowPlaying"
+            path: "Sources/NowPlaying",
+            linkerSettings: [
+                .linkedFramework("IOKit"),
+                .linkedFramework("ApplicationServices"),
+            ]
         ),
     ]
 )
