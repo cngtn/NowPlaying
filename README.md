@@ -6,7 +6,7 @@
 
 <p align="center">
   A native macOS 26 Liquid Glass menu bar mini player powered by <a href="https://github.com/Aeastr/Portal">Portal</a>.<br>
-  Seamless cross-window artwork transitions, spring physics, live multi-app &amp; browser media sync, time-synced lyrics, and CoreAudio output switching.
+  Cross-window shared-element artwork flight, Apple Music–style 60Hz animated lyrics, Liquid Glass HIG controls &amp; Settings, multi-source media switching, and live CoreAudio output control.
 </p>
 
 <p align="center">
@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <img src="assets/demo.gif" alt="NowPlaying macOS 26 Liquid Glass Menu Bar Demo" width="640">
+  <img src="assets/demo.gif" alt="NowPlaying macOS 26 Liquid Glass Menu Bar Demo" width="540">
 </p>
 
 ---
@@ -26,16 +26,22 @@
 ## Highlights
 
 - **Portal Shared-Element Transitions**: The live 17×17 album cover in the macOS menu bar morphs smoothly across windows into the 57×57 Liquid Glass panel artwork via `Portal`'s `.sharedElementSource`, `.sharedElementDestination`, and `.sharedElementTransition(progress:in:)`, paired with `Portal.StatusItemSelection` for a progress-driven highlight capsule and 125 ms chevron crossfade.
-- **Native Liquid Glass & Spring Choreography**: Borderless non-activating `NSPanel` driven at display refresh rate (`CADisplayLink`), reversible two-finger trackpad pull gestures (expand to Queue/Lyrics or pull up to dismiss), 3D Y-axis keyframe cover flips, CoreText non-smoothed typography, 6-bar waveform animation, and multi-layer Spring/Bezier transport animations.
-- **Live Multi-App & Web Browser Media Sync**:
+- **Apple Music–Style Animated Lyrics**:
+  - Driven by an explicit **60Hz critically-damped spring physics engine** (`LyricsSpringEngine`) for silky, collision-free staggered cascade transitions.
+  - Optical **depth-of-field blur & scale falloff** by line distance, **word-by-word karaoke luminance sweep & buoyant float**, **breathing intro & mid-song instrumental dots (`• • •`)**, and a live **artwork-tinted ambient glow**.
+  - **Hover to unblur** any line with a zero-reflow floating timestamp pill, **click to seek**, or **two-finger scroll** inside lyrics to browse freely (auto-unblurring all lines with a floating **Sync** pill and automatic resync).
+- **Native macOS 26 Liquid Glass HIG Components**:
+  - Floating interactive **Liquid Glass capsule tab bar** (`Queue | Lyrics`) built with `GlassEffectContainer` + `.glassEffectID` morphing and drag-to-switch.
+  - Redesigned **Liquid Glass Settings (`⌘,`)** window featuring a transparent unified titlebar, floating Liquid Glass tabs, concentric translucent cards, inline Liquid Glass segmented controls, and keyboard keycap badges.
+- **Multi-Source Media Sync & Floating Page-Control Switcher**:
   - **Native Players**: Apple Music, Spotify, Apple TV, VLC, QuickTime Player.
   - **Web Browsers**: Google Chrome, Google Chrome Canary, Safari, Microsoft Edge, Brave, Arc, Vivaldi, Opera (YouTube, YouTube Music, SoundCloud, Spotify Web, Apple Music Web, Zing MP3, NhacCuaTui, Twitch, Vimeo, Netflix, Bilibili, Bandcamp, Tidal, Deezer).
-  - **Multi-Source Switcher**: Automatically tracks the actively playing source and lets you switch or pin any active source from the top-right waveform menu.
-- **Real Album Artwork & Time-Synced Lyrics**:
-  - Reads embedded artwork from Apple Music, remote artwork from Spotify, HD thumbnails from YouTube, with automatic **iTunes Search API** (`600×600`) and **Deezer API** (`500×500`) fallback.
-  - Reads embedded lyrics and automatically fetches time-synced LRC lyrics from **LRCLIB** with live active-line highlight, smooth auto-scroll, and **tap-to-seek**.
+  - **Floating Liquid Glass Source Pill (`[ • • ]`)**: Automatically appears at the bottom center only when 2+ media players are active (softly dimmed when idle). Clicking a dot or pressing `Tab` / `⇧Tab` switches players with a 3D cover flip and smoothly morphs the active dot into `[ ♪ Source ]` before breathing back into dots.
+- **Non-Blocking Multi-API Artwork & Synced Lyrics**:
+  - Instant live metadata updates (`< 0.4s`) with async background enrichment so UI playback never stalls.
+  - **Artwork**: Native Apple Music artwork, Spotify remote art, YouTube HD thumbnails, plus **iTunes Search API (`600×600`)** and **Deezer (`500×500`)** fallbacks.
+  - **Synced Lyrics (5-Tier Pipeline)**: Prioritizes native Apple Music lyrics first, then automatically cleans messy browser/YouTube titles (`Title - Artist`, `Title | Artist | st: ...`, video tags) and resolves time-synced LRC via **LRCLIB** (exact, structured, and full-text fuzzy search), **iTunes catalog canonicalization**, and **NetEase Cloud Music** public synced LRC fallback (supporting multi-timestamp & enhanced word-level LRC).
 - **Real CoreAudio Output Switcher**: Detects all macOS output devices in real time (`AirPods`, `Headphones`, `Speakers`, `HDMI`, etc.) and switches the system default output directly from the player or Settings.
-- **Native macOS Settings (`⌘,`)**: Includes **Launch at Login** (`~/Library/LaunchAgents/com.cngtnn.nowplaying.plist`), pin/outside-click dismiss mode, keyboard shortcut toggle, per-source toggles, menu bar icon style (*Album Artwork* or *Minimal Music Note*), default Queue/Lyrics tab, cache reset, and **Portal Demo Mode**.
 
 ---
 
@@ -63,7 +69,7 @@ Download the latest `.dmg` installer from [GitHub Releases](https://github.com/c
 - **`NowPlaying-<version>-arm64.dmg`** — Apple Silicon (M1 / M2 / M3 / M4)
 - **`NowPlaying-<version>-x86_64.dmg`** — Intel (x64)
 
-Open the `.dmg`, drag **NowPlaying** into **Applications**, and launch it.
+Open the `.dmg`, drag **NowPlaying** into **Applications**, and launch it from **Spotlight** or **Finder**.
 
 > **Gatekeeper notice:** Because pre-built releases are ad-hoc signed (not notarized with a paid Apple Developer ID), macOS may warn *"NowPlaying is damaged / Apple cannot verify"* on first launch. Clear the quarantine attribute once:
 > ```sh
@@ -78,18 +84,17 @@ cd NowPlaying
 
 # Build Release bundle and install to /Applications/NowPlaying.app
 ./run.sh --install
-
-# Launch the installed app
-open /Applications/NowPlaying.app
 ```
+
+Then open **NowPlaying** from **Spotlight** or **Finder (`/Applications/NowPlaying.app`)**.
 
 ### Triggering a Release (CI/CD)
 
 GitHub Actions automatically builds styled `.dmg` installers for `arm64`, `x86_64`, and `universal` + `SHA256SUMS.txt` and publishes them to **GitHub Releases** whenever a `v*` tag is pushed (or via *Actions → Release → Run workflow*):
 
 ```sh
-git tag v1.0.1
-git push origin v1.0.1
+git tag -a v1.1.0 -m "NowPlaying v1.1.0"
+git push origin main v1.1.0
 ```
 
 ### Other Commands
@@ -104,8 +109,8 @@ git push origin v1.0.1
 # Run automated Portal shared-element, highlight, gesture, and playback checks
 ./run.sh --release --check
 
-# Print live detected media source, artwork bytes, synced lyrics, and CoreAudio outputs
-/Applications/NowPlaying.app/Contents/MacOS/NowPlaying --probe-live
+# Print live detected media sources, artwork bytes, synced lyrics, and CoreAudio outputs
+"$(swift build -c release --show-bin-path)/NowPlaying" --probe-live
 ```
 
 ---
@@ -115,14 +120,15 @@ git push origin v1.0.1
 | Action | Input |
 | --- | --- |
 | Open / dismiss panel | Click menu bar artwork |
-| Expand / collapse Queue & Lyrics | Click track title/artist, or two-finger pull down / up |
-| Scrub track position | Drag progress bar, or tap any synced lyric line |
+| Expand / collapse Queue & Lyrics | Click track title/artist, or two-finger pull on the top header |
+| Switch Queue / Lyrics tab | Click or drag the Liquid Glass `Queue \| Lyrics` capsule, or press `⌘L` |
+| Scroll Lyrics / Queue | Two-finger scroll inside the expanded Lyrics or Queue pane |
+| Scrub track position | Drag progress bar, or click any synced lyric line |
+| Switch active media source (2+ apps) | Click a dot in the bottom `[ • • ]` pill, press `Tab` / `⇧Tab`, or use the top-right waveform menu |
 | Switch audio output | Click bottom-right output icon |
-| Source switcher, Demo Mode & Settings | Click top-right waveform icon |
 | Play / Pause | `Space` (while panel is open) |
 | Previous / Next track | `←` / `→` (while panel is open) |
-| Toggle Queue / Lyrics | `⌘L` |
-| Open Settings | `⌘,` |
+| Open Settings | `⌘,` or top-right waveform menu → *Settings…* |
 | Dismiss panel | `Esc` or click outside |
 | Quit NowPlaying | `⌘Q` or Option-click the menu bar icon |
 
@@ -130,11 +136,12 @@ git push origin v1.0.1
 
 ## macOS Permissions & Notes
 
-- **Automation Permission**: On first launch when Apple Music, Spotify, or a browser is running, grant permission in **System Settings → Privacy & Security → Automation** so `NowPlaying` (`com.cngtnn.nowplaying`) can read live playback info and control playback.
+- **Automation Permission**: On first launch when Apple Music, Spotify, or a browser is running, grant permission in **System Settings → Privacy & Security → Automation** so `NowPlaying` (`com.cngtnn.NowPlayingBar`) can read live playback info and control playback.
 - **Accessibility Permission (Browser & System Media Keys)**: To control Play/Pause/Next/Previous on browsers (when JavaScript from Apple Events is off) or other media apps via hardware media keys (`IOHIDPostEvent`), allow **NowPlaying** in **System Settings → Privacy & Security → Accessibility** (also accessible directly from *Settings → General → Accessibility…*).
-- **Menu Bar Visibility (macOS 26)**: If macOS 26 hides newly installed menu bar apps by default, enable **NowPlaying** under **System Settings → Menu Bar → Allow in the Menu Bar**.
-- **Exact Browser Progress & Seeking**: For Chrome, Chrome Canary, Edge, Brave, or Safari, enable **View → Developer → Allow JavaScript from Apple Events** (or **Develop → Allow JavaScript from Apple Events** in Safari) to unlock exact live `currentTime`, `duration`, `navigator.mediaSession.metadata`, and in-tab seeking. Without it, `NowPlaying` automatically falls back to tab title/URL parsing, YouTube HD thumbnails, LRCLIB lyrics, and macOS media keys.
-- **Apple Music Streaming Queue**: Library playlists expose full clickable **Up Next** tracks. For Apple Music streaming catalog / Autoplay tracks, `Music.app` does not expose its dynamic "Playing Next" queue via AppleScript, so the Queue tab displays **Recently Played** tracks with cached album artwork.
+- **Menu Bar Visibility (macOS 26)**: Always launch `/Applications/NowPlaying.app` via **Spotlight** or **Finder** (not from inside an IDE terminal) so macOS 26 Control Center registers it independently. If macOS 26 hides newly installed menu bar apps by default, enable **NowPlaying** under **System Settings → Menu Bar → Allow in the Menu Bar**.
+- **Launch at Login**: Managed via a clean per-user LaunchAgent at `~/Library/LaunchAgents/com.cngtnn.NowPlayingBar.plist` (`--background` quiet startup).
+- **Exact Browser Progress & Seeking**: For Chrome, Chrome Canary, Edge, Brave, or Safari, enable **View → Developer → Allow JavaScript from Apple Events** (or **Develop → Allow JavaScript from Apple Events** in Safari) to unlock exact live `currentTime`, `duration`, `navigator.mediaSession.metadata`, and in-tab seeking. Without it, `NowPlaying` automatically falls back to smart tab title/URL parsing, YouTube HD thumbnails, multi-API synced lyrics, and macOS media keys.
+- **Apple Music Streaming Lyrics & Queue**: Because `Music.app` DRM-protects streaming catalog lyrics and dynamic Up Next queues from third-party AppleScript queries, `NowPlaying` reads native `lyrics of current track` first when present and seamlessly falls back to synced LRC lookup (LRCLIB / iTunes matching / NetEase) and Recently Played queue entries with cached artwork.
 
 ---
 
@@ -143,9 +150,10 @@ git push origin v1.0.1
 This project builds on and gratefully credits the following open-source libraries, APIs, and Apple frameworks:
 
 - **[Portal](https://github.com/Aeastr/Portal)** by **Aeastr** ([MIT License](https://github.com/Aeastr/Portal/blob/main/LICENSE)) — SwiftUI/AppKit shared-element transitions (`sharedElementSource`, `sharedElementDestination`, `sharedElementTransition`) and `StatusItemSelection`. The Now Playing Liquid Glass layout, spring physics (`Motion` / `Handoff`), `PanelPresentation`, and transport micro-animations are directly modeled after Portal's [MenuBar guide](https://github.com/Aeastr/Portal/blob/main/Sources/Portal/Documentation.docc/MenuBar.md) and [Examples/MenuBar](https://github.com/Aeastr/Portal/tree/main/Examples/MenuBar).
-- **[LRCLIB](https://lrclib.net)** — Free, open-source community database used for time-synced LRC and plain lyrics lookups.
-- **[Apple iTunes Search API](https://developer.apple.com/library/archive/documentation/AudioVideo/Conceptual/iTuneSearchAPI/)** & **[Deezer Public Search API](https://developers.deezer.com/api)** — Used as catalog album artwork fallbacks when streaming tracks omit embedded artwork.
-- **Apple macOS Frameworks** — `SwiftUI` (macOS 26 Liquid Glass), `AppKit`, `CoreAudio`, `CoreText`, and Apple Events (`NSAppleScript`).
+- **[LRCLIB](https://lrclib.net)** — Free, open-source community database used as the primary synced LRC and plain lyrics provider.
+- **[Apple iTunes Search API](https://developer.apple.com/library/archive/documentation/AudioVideo/Conceptual/iTuneSearchAPI/)** & **[Deezer Public Search API](https://developers.deezer.com/api)** — Used for catalog album artwork fallbacks and browser track canonicalization.
+- **[NetEase Cloud Music Public Lyrics API](https://music.163.com)** — Secondary synced-LRC fallback provider for international and Asian catalogs.
+- **Apple macOS Frameworks** — `SwiftUI` (macOS 26 Liquid Glass `GlassEffectContainer` & `.glassEffect`), `AppKit`, `CoreAudio`, `CoreText`, `IOKit`, and Apple Events (`NSAppleScript`).
 
 ---
 
