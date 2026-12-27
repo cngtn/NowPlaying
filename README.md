@@ -46,12 +46,12 @@
 
 ### Download Pre-Built App (GitHub Releases)
 
-Download the latest release from [GitHub Releases](https://github.com/cngtn/NowPlaying/releases/latest):
-- **`NowPlaying-<version>-universal.zip`** — Universal binary (Apple Silicon + Intel x64) *(Recommended)*
-- **`NowPlaying-<version>-arm64.zip`** — Apple Silicon (M1 / M2 / M3 / M4)
-- **`NowPlaying-<version>-x86_64.zip`** — Intel (x64)
+Download the latest `.dmg` installer from [GitHub Releases](https://github.com/cngtn/NowPlaying/releases/latest):
+- **`NowPlaying-<version>-universal.dmg`** — Universal binary (Apple Silicon + Intel x64) *(Recommended)*
+- **`NowPlaying-<version>-arm64.dmg`** — Apple Silicon (M1 / M2 / M3 / M4)
+- **`NowPlaying-<version>-x86_64.dmg`** — Intel (x64)
 
-Unzip, drag `NowPlaying.app` into `/Applications`, and open it.
+Open the `.dmg`, drag **NowPlaying** into **Applications**, and launch it.
 
 ### Build from Source
 
@@ -68,7 +68,7 @@ open /Applications/NowPlaying.app
 
 ### Triggering a Release (CI/CD)
 
-GitHub Actions automatically builds `arm64`, `x86_64`, and `universal` `.app` bundles + `SHA256SUMS.txt` and publishes them to **GitHub Releases** whenever a `v*` tag is pushed (or via *Actions → Release → Run workflow*):
+GitHub Actions automatically builds styled `.dmg` installers for `arm64`, `x86_64`, and `universal` + `SHA256SUMS.txt` and publishes them to **GitHub Releases** whenever a `v*` tag is pushed (or via *Actions → Release → Run workflow*):
 
 ```sh
 git tag v1.0.1

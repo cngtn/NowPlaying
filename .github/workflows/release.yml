@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v1.0.0)"
+        description: "Release tag (e.g. v1.0.1)"
         required: true
         type: string
 
@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   release:
-    name: Build & Publish macOS Release (arm64, x86_64, universal)
+    name: Build & Publish macOS DMG Release (arm64, x86_64, universal)
     runs-on: macos-26
     steps:
       - name: Checkout repository
@@ -35,13 +35,14 @@ jobs:
           VERSION="${TAG#v}"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "Preparing release ${TAG} (version ${VERSION}, build ${GITHUB_RUN_NUMBER})"
+          echo "Preparing DMG release ${TAG} (version ${VERSION}, build ${GITHUB_RUN_NUMBER})"
 
       - name: Show toolchain versions
         run: |
           sw_vers
           xcodebuild -version
           swift --version
+          python3 --version
 
       - name: Cache SwiftPM dependencies
         uses: actions/cache@v4
@@ -53,17 +54,17 @@ jobs:
           restore-keys: |
             spm-release-${{ runner.os }}-
 
-      - name: Package arm64, x86_64, and universal app bundles
+      - name: Build styled DMG installers (arm64, x86_64, universal)
         run: |
           chmod +x scripts/package.sh
-          ./scripts/package.sh --arch arm64 --version "${{ steps.meta.outputs.version }}" --build-number "${{ github.run_number }}" --out-dir dist
-          ./scripts/package.sh --arch x86_64 --version "${{ steps.meta.outputs.version }}" --build-number "${{ github.run_number }}" --out-dir dist
-          ./scripts/package.sh --arch universal --version "${{ steps.meta.outputs.version }}" --build-number "${{ github.run_number }}" --out-dir dist
+          ./scripts/package.sh --format dmg --arch arm64 --version "${{ steps.meta.outputs.version }}" --build-number "${{ github.run_number }}" --out-dir dist
+          ./scripts/package.sh --format dmg --arch x86_64 --version "${{ steps.meta.outputs.version }}" --build-number "${{ github.run_number }}" --out-dir dist
+          ./scripts/package.sh --format dmg --arch universal --version "${{ steps.meta.outputs.version }}" --build-number "${{ github.run_number }}" --out-dir dist
 
       - name: Generate SHA-256 checksums
         run: |
           cd dist
-          shasum -a 256 NowPlaying-*.zip > SHA256SUMS.txt
+          shasum -a 256 NowPlaying-*.dmg > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Ensure git tag exists (manual dispatch)
@@ -88,23 +89,23 @@ jobs:
 
           Native macOS 26 Liquid Glass menu bar mini player powered by [Portal](https://github.com/Aeastr/Portal).
 
-          ### Downloads
-          - **\`NowPlaying-${VERSION}-universal.zip\`** — Universal binary (Apple Silicon + Intel x64) *(Recommended)*
-          - **\`NowPlaying-${VERSION}-arm64.zip\`** — Apple Silicon (M1 / M2 / M3 / M4)
-          - **\`NowPlaying-${VERSION}-x86_64.zip\`** — Intel (x64)
+          ### Downloads (DMG Installers)
+          - **\`NowPlaying-${VERSION}-universal.dmg\`** — Universal binary (Apple Silicon + Intel x64) *(Recommended)*
+          - **\`NowPlaying-${VERSION}-arm64.dmg\`** — Apple Silicon (M1 / M2 / M3 / M4)
+          - **\`NowPlaying-${VERSION}-x86_64.dmg\`** — Intel (x64)
           - **\`SHA256SUMS.txt\`** — SHA-256 checksums
 
           ### Install
-          1. Download and unzip the archive for your Mac.
-          2. Move \`NowPlaying.app\` into \`/Applications\`.
-          3. On first launch, right-click → **Open** (or allow under *System Settings → Privacy & Security*), and grant **Automation** / **Accessibility** permissions when prompted.
+          1. Open the \`.dmg\` file and drag **NowPlaying** into **Applications**.
+          2. Launch **NowPlaying** from Applications (on first open, right-click → **Open** if Gatekeeper prompts).
+          3. Grant **Automation** / **Accessibility** permissions when prompted, and ensure **NowPlaying** is enabled under *System Settings → Menu Bar → Allow in the Menu Bar*.
           EOF
           )
 
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/NowPlaying-*.zip dist/SHA256SUMS.txt --clobber
+            gh release upload "$TAG" dist/NowPlaying-*.dmg dist/SHA256SUMS.txt --clobber
           else
-            gh release create "$TAG" dist/NowPlaying-*.zip dist/SHA256SUMS.txt \
+            gh release create "$TAG" dist/NowPlaying-*.dmg dist/SHA256SUMS.txt \
               --title "NowPlaying ${TAG}" \
               --notes "$NOTES" \
               --generate-notes

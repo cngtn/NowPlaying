@@ -6,6 +6,7 @@ arch="universal"
 version="1.0.0"
 build_number="1"
 out_dir=".build/dist"
+format="dmg"
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -13,8 +14,9 @@ while [ $# -gt 0 ]; do
         --version) version="$2"; shift 2 ;;
         --build-number) build_number="$2"; shift 2 ;;
         --out-dir) out_dir="$2"; shift 2 ;;
+        --format) format="$2"; shift 2 ;;
         *)
-            echo "Usage: $0 [--arch arm64|x86_64|universal] [--version X.Y.Z] [--build-number N] [--out-dir DIR]" >&2
+            echo "Usage: $0 [--arch arm64|x86_64|universal] [--version X.Y.Z] [--build-number N] [--out-dir DIR] [--format dmg|zip]" >&2
             exit 1
             ;;
     esac
@@ -28,6 +30,14 @@ case "$arch" in
         ;;
 esac
 
+case "$format" in
+    dmg|zip) ;;
+    *)
+        echo "Unsupported format: $format (expected dmg or zip)" >&2
+        exit 1
+        ;;
+esac
+
 build_slice() {
     slice="$1"
     echo "==> Building NowPlaying ($slice, release)"
@@ -37,6 +47,20 @@ build_slice() {
         echo "Missing binary for $slice at $bin_path" >&2
         exit 1
     fi
+}
+
+ensure_dmgbuild() {
+    if command -v dmgbuild >/dev/null 2>&1; then
+        dmgbuild_bin="$(command -v dmgbuild)"
+        return 0
+    fi
+    venv=".build/dmg-venv"
+    if [ ! -x "$venv/bin/dmgbuild" ]; then
+        echo "==> Bootstrapping dmgbuild in $venv"
+        python3 -m venv "$venv"
+        "$venv/bin/pip" install --quiet --disable-pip-version-check dmgbuild
+    fi
+    dmgbuild_bin="$venv/bin/dmgbuild"
 }
 
 mkdir -p "$out_dir"
@@ -73,7 +97,22 @@ codesign --force --deep --sign - "$app"
 echo "==> Architecture verification:"
 lipo -info "$app/Contents/MacOS/NowPlaying"
 
-archive="$out_dir/NowPlaying-${version}-${arch}.zip"
-rm -f "$archive"
-ditto -c -k --sequesterRsrc --keepParent "$app" "$archive"
-echo "==> Packaged $archive"
+if [ "$format" = "zip" ]; then
+    archive="$out_dir/NowPlaying-${version}-${arch}.zip"
+    rm -f "$archive"
+    ditto -c -k --sequesterRsrc --keepParent "$app" "$archive"
+    echo "==> Packaged $archive"
+else
+    ensure_dmgbuild
+    dmg="$out_dir/NowPlaying-${version}-${arch}.dmg"
+    rm -f "$dmg"
+    echo "==> Building styled DMG: $dmg"
+    "$dmgbuild_bin" \
+        -s scripts/dmg_settings.py \
+        -D app="$app" \
+        -D background="$(pwd)/Resources/dmg-background.tiff" \
+        -D icon="$(pwd)/Resources/AppIcon.icns" \
+        "NowPlaying" \
+        "$dmg"
+    echo "==> Packaged $dmg"
+fi
