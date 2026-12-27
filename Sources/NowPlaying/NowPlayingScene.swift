@@ -21,6 +21,19 @@ import SwiftUI
     var dismiss: () -> Void = {}
     var openSettings: () -> Void = {}
     @ObservationIgnored var handleLyricsScroll: ((Double, NSEvent.Phase, NSEvent.Phase) -> Bool)?
+
+    func selectSource(_ source: MediaSource, directionForward: Bool? = nil) {
+        settings.preferredSource = source
+        player.selectSource(source, directionForward: directionForward)
+    }
+
+    func cycleSource(forward: Bool = true) {
+        let sessions = player.activeSessions
+        guard sessions.count > 1 else { return }
+        let currentIdx = sessions.firstIndex(where: { $0.source == player.source }) ?? 0
+        let nextIdx = (currentIdx + (forward ? 1 : sessions.count - 1)) % sessions.count
+        selectSource(sessions[nextIdx].source, directionForward: forward)
+    }
 }
 
 struct SharedCoverGlyph: View {
@@ -54,10 +67,11 @@ struct WaveformMenu: View {
         Menu {
             if scene.player.isLiveActive {
                 Text("Connected to \(scene.player.source.rawValue)")
-                if scene.player.availableSources.count > 1 {
+                if scene.player.activeSessions.count > 1 {
                     Menu("Active Source") {
                         Button {
                             scene.settings.preferredSource = nil
+                            scene.player.refreshLiveNow()
                         } label: {
                             Label(
                                 "Automatic",
@@ -65,13 +79,14 @@ struct WaveformMenu: View {
                             )
                         }
                         Divider()
-                        ForEach(scene.player.availableSources, id: \.self) { src in
+                        ForEach(scene.player.activeSessions) { session in
                             Button {
-                                scene.settings.preferredSource = src
+                                scene.selectSource(session.source)
                             } label: {
+                                let titleSnippet = session.title.isEmpty ? "" : " · \(session.title)"
                                 Label(
-                                    src.rawValue,
-                                    systemImage: scene.settings.preferredSource == src ? "checkmark" : src.symbolName
+                                    "\(session.source.rawValue)\(titleSnippet)",
+                                    systemImage: scene.player.source == session.source ? "checkmark" : session.source.symbolName
                                 )
                             }
                         }
@@ -108,19 +123,9 @@ struct WaveformMenu: View {
             }
             Divider()
             Button {
-                scene.player.forceDemoMode.toggle()
+                scene.player.refreshLiveNow()
             } label: {
-                Label(
-                    scene.player.forceDemoMode ? "Switch to Live Media" : "Portal Demo Mode",
-                    systemImage: scene.player.forceDemoMode ? "antenna.radiowaves.left.and.right" : "sparkles"
-                )
-            }
-            if scene.player.isLiveActive {
-                Button {
-                    scene.player.refreshLiveNow()
-                } label: {
-                    Label("Refresh Now Playing", systemImage: "arrow.clockwise")
-                }
+                Label("Refresh Now Playing", systemImage: "arrow.clockwise")
             }
             Divider()
             Button {
@@ -158,6 +163,11 @@ struct Card: View {
                 .offset(x: 140, y: 21.5)
         }
         .frame(width: scene.cardWidth, height: scene.height, alignment: .top)
+        .overlay(alignment: .bottom) {
+            FloatingSourcePageControl(scene: scene)
+                .padding(.bottom, scene.expansion > 0.5 ? 9 : 4)
+                .zIndex(3)
+        }
         .clipped()
         .buttonStyle(.plain)
         .foregroundStyle(.white)

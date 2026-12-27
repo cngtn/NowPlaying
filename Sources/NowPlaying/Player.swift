@@ -12,29 +12,6 @@ struct ArtworkPalette: Equatable, Sendable {
         accent: Color(red: 0.88, green: 0.46, blue: 0.52)
     )
 
-    static func demo(for index: Int) -> ArtworkPalette {
-        switch ((index % 3) + 3) % 3 {
-        case 0: // Amber Coast
-            return ArtworkPalette(
-                primary: Color(red: 0.91, green: 0.42, blue: 0.25),
-                secondary: Color(red: 0.62, green: 0.20, blue: 0.30),
-                accent: Color(red: 1.00, green: 0.68, blue: 0.41)
-            )
-        case 1: // Blue Hour
-            return ArtworkPalette(
-                primary: Color(red: 0.39, green: 0.42, blue: 0.87),
-                secondary: Color(red: 0.20, green: 0.23, blue: 0.70),
-                accent: Color(red: 0.57, green: 0.53, blue: 0.96)
-            )
-        default: // High Meadow
-            return ArtworkPalette(
-                primary: Color(red: 0.31, green: 0.56, blue: 0.33),
-                secondary: Color(red: 0.07, green: 0.38, blue: 0.33),
-                accent: Color(red: 0.65, green: 0.78, blue: 0.32)
-            )
-        }
-    }
-
     static func extract(from image: NSImage) -> ArtworkPalette {
         let side = 12
         guard let rep = NSBitmapImageRep(
@@ -135,60 +112,6 @@ struct ArtworkPalette: Equatable, Sendable {
         let lines: [LyricLine]
     }
 
-    let demoSongs = [
-        Song(
-            id: "demo:0",
-            title: "Amber Coast",
-            artist: "Evening Swim",
-            duration: 218,
-            lines: [
-                LyricLine(id: 0, time: 3.5, text: "A little farther down the shore", endTime: 7.4),
-                LyricLine(id: 1, time: 7.5, text: "We let the golden daylight run", endTime: 11.4),
-                LyricLine(id: 2, time: 11.5, text: "You traced a path along the sand", endTime: 15.6),
-                LyricLine(id: 3, time: 15.8, text: "A quiet road back to the sun", endTime: 20.0),
-                LyricLine(id: 4, time: 26.5, text: "Salt air rising off the tide", endTime: 30.8),
-                LyricLine(id: 5, time: 31.0, text: "Warm reflections on the glass", endTime: 35.4),
-                LyricLine(id: 6, time: 35.6, text: "Every wave pulls back the noise", endTime: 40.0),
-                LyricLine(id: 7, time: 40.2, text: "Holding moments while they last", endTime: 45.2),
-                LyricLine(id: 8, time: 45.5, text: "Stay until the harbor glows", endTime: 50.4),
-                LyricLine(id: 9, time: 50.6, text: "Amber fading into night", endTime: 56.0),
-            ]
-        ),
-        Song(
-            id: "demo:1",
-            title: "Blue Hour",
-            artist: "North Station",
-            duration: 195,
-            lines: [
-                LyricLine(id: 0, time: 3.2, text: "The last train rolls beneath the bridge", endTime: 7.4),
-                LyricLine(id: 1, time: 7.6, text: "The evening sky turns cobalt blue", endTime: 11.8),
-                LyricLine(id: 2, time: 12.0, text: "A thousand softly glowing panes", endTime: 16.4),
-                LyricLine(id: 3, time: 16.6, text: "And one I know belongs to you", endTime: 21.2),
-                LyricLine(id: 4, time: 27.5, text: "Footsteps echo down the platform", endTime: 31.8),
-                LyricLine(id: 5, time: 32.0, text: "Silver rain on quiet rails", endTime: 36.2),
-                LyricLine(id: 6, time: 36.5, text: "Every signal fades to violet", endTime: 41.0),
-                LyricLine(id: 7, time: 41.2, text: "As the twilight gently sails", endTime: 46.5),
-            ]
-        ),
-        Song(
-            id: "demo:2",
-            title: "High Meadow",
-            artist: "Field Notes",
-            duration: 246,
-            lines: [
-                LyricLine(id: 0, time: 3.4, text: "Across the hill the grasses bend", endTime: 7.8),
-                LyricLine(id: 1, time: 8.0, text: "A silver ripple in the green", endTime: 12.2),
-                LyricLine(id: 2, time: 12.4, text: "We stay until the swallows turn", endTime: 16.8),
-                LyricLine(id: 3, time: 17.0, text: "And lose the quiet path between", endTime: 21.8),
-                LyricLine(id: 4, time: 28.0, text: "Shadows stretch along the ridge", endTime: 32.5),
-                LyricLine(id: 5, time: 32.8, text: "Wind is humming through the pines", endTime: 37.2),
-                LyricLine(id: 6, time: 37.5, text: "Nothing left to hurry toward", endTime: 42.0),
-                LyricLine(id: 7, time: 42.2, text: "Only open sky and time", endTime: 47.5),
-            ]
-        ),
-    ]
-
-    // Live vs demo state
     private let bridge = MediaBridge()
     @ObservationIgnored var mediaConfigProvider: () -> MediaBridgeConfig = {
         MediaBridgeConfig(
@@ -204,37 +127,31 @@ struct ArtworkPalette: Equatable, Sendable {
     private(set) var liveEnabled = false
     private(set) var source: MediaSource = .none
     private(set) var availableSources: [MediaSource] = []
+    private(set) var activeSessions: [MediaSessionSummary] = []
     private(set) var browserJSNeeded: String?
-    var forceDemoMode = false {
-        didSet {
-            if !forceDemoMode && liveEnabled {
-                refreshLiveNow()
-            } else if forceDemoMode {
-                artworkRevision += 1
-            }
-        }
-    }
+    private(set) var automationDenied = false
 
-    var isLiveActive: Bool { liveEnabled && !forceDemoMode && source != .none }
+    var isLiveActive: Bool { liveEnabled && source != .none }
     var hasLivePlaylistQueue: Bool { !liveQueue.isEmpty }
 
-    // Demo playback fields (kept compatible with Portal --check verification)
-    private(set) var previousIndex = 0
     private(set) var forward = true
-    private(set) var index = 0
     private(set) var previousStep = 0
     private(set) var nextStep = 0
-    var elapsed = 2.0
+    var elapsed = 0.0
     var playing = false
     var lyrics = false
-    var favorites: Set<Int> = []
     var scrubbing = false
     var lastTick = Date()
-    private var started = false
 
     // Live track fields
     private(set) var liveTrackID = ""
-    private(set) var liveSong = Song(id: "idle", title: "Not Playing", artist: "Play Music or Spotify", duration: 1, lines: [])
+    private(set) var liveSong = Song(
+        id: "idle",
+        title: "Not Playing",
+        artist: "Play Music, Spotify, or YouTube",
+        duration: 1,
+        lines: []
+    )
     private(set) var liveDuration = 1.0
     private(set) var liveFavorited = false
     private(set) var liveQueue: [LiveQueueEntry] = []
@@ -252,18 +169,26 @@ struct ArtworkPalette: Equatable, Sendable {
     private var pendingDirection: Bool?
     private var notificationObservers: [NSObjectProtocol] = []
 
-    var songs: [Song] { demoSongs }
-
     var song: Song {
-        isLiveActive ? liveSong : demoSongs[index]
+        if isLiveActive { return liveSong }
+        if automationDenied {
+            return Song(
+                id: "automation-needed",
+                title: "Automation Needed",
+                artist: "Allow NowPlaying in System Settings → Automation",
+                duration: 1,
+                lines: []
+            )
+        }
+        return liveSong
     }
 
     var duration: Double {
-        isLiveActive ? max(1, liveDuration) : Double(demoSongs[index].duration)
+        max(1, liveDuration)
     }
 
     var isCurrentFavorited: Bool {
-        isLiveActive ? liveFavorited : favorites.contains(index)
+        isLiveActive ? liveFavorited : false
     }
 
     var displayedArtwork: NSImage? {
@@ -271,13 +196,10 @@ struct ArtworkPalette: Equatable, Sendable {
     }
 
     var currentPalette: ArtworkPalette {
-        if isLiveActive {
-            if let cached = paletteByTrackID[liveTrackID] {
-                return cached
-            }
-            return .fallback
+        if isLiveActive, let cached = paletteByTrackID[liveTrackID] {
+            return cached
         }
-        return .demo(for: index)
+        return .fallback
     }
 
     var displayedPreviousArtwork: NSImage? {
@@ -291,6 +213,12 @@ struct ArtworkPalette: Equatable, Sendable {
 
     func artwork(for trackID: String) -> NSImage? {
         artworkByTrackID[trackID]
+    }
+
+    func configureCheckTrack(duration: Double) {
+        liveDuration = max(1, duration)
+        elapsed = 0
+        lastTick = Date()
     }
 
     var hasSyncedLyrics: Bool {
@@ -334,6 +262,9 @@ struct ArtworkPalette: Equatable, Sendable {
     func startLiveSync() {
         guard !liveEnabled else { return }
         liveEnabled = true
+        bridge.onEnrichmentReady = { [weak self] in
+            Task { @MainActor in self?.refreshLiveNow() }
+        }
         let dnc = DistributedNotificationCenter.default()
         for name in [
             Notification.Name("com.apple.Music.playerInfo"),
@@ -349,7 +280,7 @@ struct ArtworkPalette: Equatable, Sendable {
     }
 
     func refreshLiveNow() {
-        guard liveEnabled, !forceDemoMode else { return }
+        guard liveEnabled else { return }
         guard !pollInFlight else { return }
         pollInFlight = true
         lastPoll = Date()
@@ -358,6 +289,7 @@ struct ArtworkPalette: Equatable, Sendable {
             guard let self else { return }
             let snapshot = await bridge.fetchSnapshot(config: config)
             pollInFlight = false
+            automationDenied = bridge.automationDenied
             apply(snapshot)
         }
     }
@@ -387,19 +319,30 @@ struct ArtworkPalette: Equatable, Sendable {
     }
 
     private func apply(_ snapshot: MediaSnapshot?) {
-        guard !forceDemoMode else { return }
         guard let snapshot else {
             availableSources = []
+            activeSessions = []
             browserJSNeeded = nil
             if source != .none {
                 source = .none
                 playing = false
+                liveSong = Song(
+                    id: "idle",
+                    title: "Not Playing",
+                    artist: "Play Music, Spotify, or YouTube",
+                    duration: 1,
+                    lines: []
+                )
+                liveDuration = 1
+                elapsed = 0
+                currentArtwork = nil
                 artworkRevision += 1
             }
             return
         }
 
         availableSources = snapshot.availableSources
+        activeSessions = snapshot.sessions
         browserJSNeeded = snapshot.browserJSNeeded
 
         let decodedArtwork = snapshot.artworkData.flatMap { NSImage(data: $0) }
@@ -410,7 +353,6 @@ struct ArtworkPalette: Equatable, Sendable {
         let trackChanged = snapshot.trackID != liveTrackID || source != snapshot.source
         if trackChanged {
             previousArtwork = currentArtwork
-            previousIndex = index
             forward = pendingDirection ?? true
             pendingDirection = nil
             liveTrackID = snapshot.trackID
@@ -467,23 +409,40 @@ struct ArtworkPalette: Equatable, Sendable {
     // MARK: - Playback actions
 
     func startPreview() {
-        if isLiveActive {
+        if liveEnabled {
             refreshLiveNow()
-            return
         }
-        guard !started else { return }
-        started = true
-        toggle()
     }
 
-    func select(_ next: Int) {
-        previousIndex = index
-        forward = next > index
-        index = (next + demoSongs.count) % demoSongs.count
-        elapsed = 0
-        lastTick = Date()
-        flipToken += 1
-        artworkRevision += 1
+    func selectSource(_ target: MediaSource, directionForward: Bool? = nil) {
+        guard target != source else { return }
+        if let directionForward {
+            pendingDirection = directionForward
+        } else if let curIdx = activeSessions.firstIndex(where: { $0.source == source }),
+                  let nextIdx = activeSessions.firstIndex(where: { $0.source == target }) {
+            pendingDirection = nextIdx > curIdx
+        } else {
+            pendingDirection = true
+        }
+        // Optimistically update metadata immediately from cached session summary for zero-latency feel.
+        if let summary = activeSessions.first(where: { $0.source == target }) {
+            previousArtwork = currentArtwork
+            forward = pendingDirection ?? true
+            source = summary.source
+            liveTrackID = summary.trackID
+            liveSong = Song(
+                id: summary.trackID,
+                title: summary.title,
+                artist: summary.artist,
+                duration: max(1, Int(liveDuration.rounded())),
+                lines: []
+            )
+            currentArtwork = artworkByTrackID[summary.trackID]
+            playing = summary.isPlaying
+            flipToken += 1
+            artworkRevision += 1
+        }
+        refreshLiveNow()
     }
 
     func selectLiveQueueEntry(_ entry: LiveQueueEntry) {
@@ -501,35 +460,27 @@ struct ArtworkPalette: Equatable, Sendable {
 
     func previousTrack() {
         previousStep += 1
-        if isLiveActive {
-            lastCommandAt = Date()
-            pendingDirection = false
-            let activeSource = source
-            Task { [weak self] in
-                guard let self else { return }
-                await bridge.send(.previousTrack(activeSource))
-                try? await Task.sleep(for: .milliseconds(160))
-                refreshLiveNow()
-            }
-        } else {
-            select(index - 1)
+        lastCommandAt = Date()
+        pendingDirection = false
+        let activeSource = source
+        Task { [weak self] in
+            guard let self else { return }
+            await bridge.send(.previousTrack(activeSource))
+            try? await Task.sleep(for: .milliseconds(160))
+            refreshLiveNow()
         }
     }
 
     func nextTrack() {
         nextStep += 1
-        if isLiveActive {
-            lastCommandAt = Date()
-            pendingDirection = true
-            let activeSource = source
-            Task { [weak self] in
-                guard let self else { return }
-                await bridge.send(.nextTrack(activeSource))
-                try? await Task.sleep(for: .milliseconds(160))
-                refreshLiveNow()
-            }
-        } else {
-            select(index + 1)
+        lastCommandAt = Date()
+        pendingDirection = true
+        let activeSource = source
+        Task { [weak self] in
+            guard let self else { return }
+            await bridge.send(.nextTrack(activeSource))
+            try? await Task.sleep(for: .milliseconds(160))
+            refreshLiveNow()
         }
     }
 
@@ -554,45 +505,34 @@ struct ArtworkPalette: Equatable, Sendable {
     func toggle() {
         lastTick = Date()
         playing.toggle()
-        if isLiveActive {
-            lastCommandAt = Date()
-            let activeSource = source
-            Task { [weak self] in
-                guard let self else { return }
-                await bridge.send(.playPause(activeSource))
-                try? await Task.sleep(for: .milliseconds(200))
-                refreshLiveNow()
-            }
+        lastCommandAt = Date()
+        let activeSource = source
+        Task { [weak self] in
+            guard let self else { return }
+            await bridge.send(.playPause(activeSource))
+            try? await Task.sleep(for: .milliseconds(200))
+            refreshLiveNow()
         }
     }
 
     func toggleFavorite() -> Bool {
-        if isLiveActive {
-            liveFavorited.toggle()
-            lastCommandAt = Date()
-            let newValue = liveFavorited
-            let activeSource = source
-            Task { [weak self] in
-                guard let self else { return }
-                await bridge.send(.setFavorite(activeSource, newValue))
-                try? await Task.sleep(for: .milliseconds(200))
-                refreshLiveNow()
-            }
-            return newValue
-        } else {
-            if favorites.contains(index) {
-                favorites.remove(index)
-                return false
-            } else {
-                favorites.insert(index)
-                return true
-            }
+        guard isLiveActive else { return false }
+        liveFavorited.toggle()
+        lastCommandAt = Date()
+        let newValue = liveFavorited
+        let activeSource = source
+        Task { [weak self] in
+            guard let self else { return }
+            await bridge.send(.setFavorite(activeSource, newValue))
+            try? await Task.sleep(for: .milliseconds(200))
+            refreshLiveNow()
         }
+        return newValue
     }
 
     func tick(_ now: Date) {
-        if liveEnabled && !forceDemoMode {
-            let interval: TimeInterval = isLiveActive ? 1.5 : 2.5
+        if liveEnabled {
+            let interval: TimeInterval = isLiveActive ? 1.5 : 2.0
             if now.timeIntervalSince(lastPoll) >= interval {
                 refreshLiveNow()
             }
@@ -602,28 +542,14 @@ struct ArtworkPalette: Equatable, Sendable {
         elapsed += max(0, now.timeIntervalSince(lastTick))
         lastTick = now
 
-        if isLiveActive {
-            if elapsed >= duration {
-                elapsed = duration
-                refreshLiveNow()
-            }
-        } else {
-            let cycle = demoSongs.reduce(0) { $0 + $1.duration }
-            elapsed.formTruncatingRemainder(dividingBy: Double(cycle))
-            while elapsed >= duration {
-                elapsed -= duration
-                previousIndex = index
-                forward = true
-                index = (index + 1) % demoSongs.count
-                flipToken += 1
-                artworkRevision += 1
-            }
+        if elapsed >= duration {
+            elapsed = duration
+            if liveEnabled { refreshLiveNow() }
         }
     }
 }
 
 struct Cover: View {
-    let index: Int
     let size: Double
     var artwork: NSImage? = nil
 
@@ -635,43 +561,18 @@ struct Cover: View {
                     .interpolation(.high)
                     .scaledToFill()
             } else {
-                Canvas { context, bounds in
-                    let colors: [[UInt32]] = [
-                        [0x9E344C, 0xFFAD69, 0xFFEDAE, 0xE96C41, 0xB43835, 0x63233A, 0x261B38],
-                        [0x201747, 0x9188F5, 0xC2EEFF, 0x636CDD, 0x333BB2, 0x171664, 0x0E1032],
-                        [0x03635D, 0xC8E997, 0xFFF5B8, 0xA6C851, 0x509053, 0x136055, 0x103A3D],
-                    ]
-                    let safeIndex = ((index % colors.count) + colors.count) % colors.count
-                    let palette = colors[safeIndex].map {
-                        Color(
-                            red: Double($0 >> 16) / 255,
-                            green: Double(($0 >> 8) & 255) / 255,
-                            blue: Double($0 & 255) / 255
-                        )
-                    }
-                    context.scaleBy(x: bounds.width / 100, y: bounds.height / 100)
-                    context.fill(
-                        Path(CGRect(x: 0, y: 0, width: 100, height: 100)),
-                        with: .linearGradient(
-                            Gradient(colors: Array(palette.prefix(2))),
-                            startPoint: .zero,
-                            endPoint: CGPoint(x: 0, y: 56)
-                        )
+                ZStack {
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(0.14),
+                            Color.white.opacity(0.05),
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
                     )
-                    let sun = CGRect(x: [49, 20, 40][safeIndex], y: 14, width: 34, height: 34)
-                    context.fill(Path(ellipseIn: sun), with: .color(palette[2]))
-                    for layer in 0..<4 {
-                        var path = Path()
-                        path.move(to: CGPoint(x: 0, y: 100))
-                        for x in 0...100 {
-                            let phase = Double(x) / 21 + Double(layer * 2 + safeIndex)
-                            let y = 49 + Double(layer * 11) + 11 * sin(phase) + 3 * cos(phase * 2.5)
-                            path.addLine(to: CGPoint(x: Double(x), y: y))
-                        }
-                        path.addLine(to: CGPoint(x: 100, y: 100))
-                        path.closeSubpath()
-                        context.fill(path, with: .color(palette[3 + layer]))
-                    }
+                    Image(systemName: "music.note")
+                        .font(.system(size: max(10, size * 0.42), weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.55))
                 }
             }
         }
@@ -687,19 +588,16 @@ struct TrackCover: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let current = player.index
         let currentArt = player.displayedArtwork
         let previousArt = player.displayedPreviousArtwork
         let shouldFlip = animate && !reduceMotion
-        let previous = player.previousIndex
         let direction = player.forward ? -1.0 : 1.0
-        Cover(index: current, size: size, artwork: currentArt)
+        Cover(size: size, artwork: currentArt)
             .keyframeAnimator(initialValue: 180.0, trigger: player.flipToken) { cover, angle in
                 if shouldFlip && angle != 180 {
                     let incoming = angle >= 90
                     let rotation = incoming ? angle - 180 : angle
                     Cover(
-                        index: incoming ? current : previous,
                         size: size,
                         artwork: incoming ? currentArt : previousArt
                     )

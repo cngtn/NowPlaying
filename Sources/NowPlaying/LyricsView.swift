@@ -5,40 +5,37 @@ import SwiftUI
 
 private struct LyricsAmbientGlow: View {
     let palette: ArtworkPalette
-    let playing: Bool
+    let time: Double
     let reduceMotion: Bool
-    @State private var startedAt = Date.now
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 24, paused: !playing || reduceMotion)) { timeline in
-            let t = reduceMotion ? 0 : timeline.date.timeIntervalSince(startedAt)
-            let dx1 = sin(t * 0.34) * 34
-            let dy1 = cos(t * 0.27) * 20
-            let dx2 = cos(t * 0.29 + 1.4) * 38
-            let dy2 = sin(t * 0.23 + 0.8) * 22
-            let breathe = 0.92 + 0.08 * sin(t * 0.65)
+        let t = reduceMotion ? 0 : time
+        let dx1 = sin(t * 0.34) * 34
+        let dy1 = cos(t * 0.27) * 20
+        let dx2 = cos(t * 0.29 + 1.4) * 38
+        let dy2 = sin(t * 0.23 + 0.8) * 22
+        let breathe = 0.92 + 0.08 * sin(t * 0.65)
 
-            ZStack {
-                Ellipse()
-                    .fill(palette.primary.opacity(0.28 * breathe))
-                    .frame(width: 230, height: 150)
-                    .offset(x: -56 + dx1, y: -30 + dy1)
-                    .blur(radius: 42)
+        ZStack {
+            Ellipse()
+                .fill(palette.primary.opacity(0.28 * breathe))
+                .frame(width: 230, height: 150)
+                .offset(x: -56 + dx1, y: -30 + dy1)
+                .blur(radius: 42)
 
-                Ellipse()
-                    .fill(palette.secondary.opacity(0.24 * breathe))
-                    .frame(width: 220, height: 145)
-                    .offset(x: 68 + dx2, y: 24 + dy2)
-                    .blur(radius: 44)
+            Ellipse()
+                .fill(palette.secondary.opacity(0.24 * breathe))
+                .frame(width: 220, height: 145)
+                .offset(x: 68 + dx2, y: 24 + dy2)
+                .blur(radius: 44)
 
-                Circle()
-                    .fill(palette.accent.opacity(0.16 * breathe))
-                    .frame(width: 130, height: 130)
-                    .offset(x: -12 - dx2 * 0.5, y: 42 - dy1 * 0.6)
-                    .blur(radius: 36)
-            }
-            .animation(.easeInOut(duration: 0.95), value: palette)
+            Circle()
+                .fill(palette.accent.opacity(0.16 * breathe))
+                .frame(width: 130, height: 130)
+                .offset(x: -12 - dx2 * 0.5, y: 42 - dy1 * 0.6)
+                .blur(radius: 36)
         }
+        .animation(.easeInOut(duration: 0.95), value: palette)
         .allowsHitTesting(false)
     }
 }
@@ -52,7 +49,6 @@ private struct InstrumentalDotsView: View {
 
     var body: some View {
         let clamped = max(0, min(1, progress))
-        // Gently shrink out right before vocals return.
         let exitFade = clamped > 0.88 ? max(0, 1 - (clamped - 0.88) / 0.12) : 1.0
         let entryFade = clamped < 0.08 ? min(1, clamped / 0.08) : 1.0
         let overall = entryFade * exitFade
@@ -80,14 +76,47 @@ private struct InstrumentalDotsView: View {
     }
 }
 
-// MARK: - Word Flow Layout for Active-Line Progressive Illumination
+// MARK: - Unified Word Tokenization & Flow Layout (Zero Reflow Between Active & Inactive)
+
+private enum LyricTypography {
+    static let fontSize: CGFloat = 18.0
+    static let lineSpacing: CGFloat = 2.5
+    static let tracking: CGFloat = -0.2
+    static let swiftUIFont = Font.system(size: fontSize, weight: .bold, design: .default)
+    static let exactSpaceWidth: CGFloat = {
+        let font = NSFont.systemFont(ofSize: fontSize, weight: .bold)
+        let measured = (" " as NSString).size(withAttributes: [.font: font]).width
+        return max(3.6, measured)
+    }()
+
+    static func isSpaceless(_ text: String) -> Bool {
+        !text.contains(" ") && text.count > 6
+    }
+
+    static func splitTokens(_ text: String) -> [String] {
+        if isSpaceless(text) {
+            var chunks: [String] = []
+            var current = ""
+            for ch in text {
+                current.append(ch)
+                if current.count >= 2 {
+                    chunks.append(current)
+                    current = ""
+                }
+            }
+            if !current.isEmpty { chunks.append(current) }
+            return chunks
+        }
+        return text.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
+    }
+}
 
 private struct LyricWordFlowLayout: Layout {
     let wordSpacing: CGFloat
     let lineSpacing: CGFloat
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let maxWidth = proposal.width ?? 310
+        let maxWidth = proposal.width ?? 306
         var x: CGFloat = 0
         var y: CGFloat = 0
         var rowHeight: CGFloat = 0
@@ -130,7 +159,7 @@ private struct LyricWordFlowLayout: Layout {
     }
 }
 
-// MARK: - Active Line Word-by-Word Karaoke Glow & Float
+// MARK: - Word-by-Word Karaoke Glow & Static Word View
 
 private struct TimedWordToken: Identifiable {
     let id: Int
@@ -139,17 +168,35 @@ private struct TimedWordToken: Identifiable {
     let end: Double
 }
 
+private struct StaticLyricLineView: View {
+    let text: String
+
+    var body: some View {
+        let spaceless = LyricTypography.isSpaceless(text)
+        let spacing: CGFloat = spaceless ? 0 : LyricTypography.exactSpaceWidth
+        let pieces = LyricTypography.splitTokens(text)
+
+        LyricWordFlowLayout(wordSpacing: spacing, lineSpacing: LyricTypography.lineSpacing) {
+            ForEach(Array(pieces.enumerated()), id: \.offset) { _, piece in
+                Text(piece)
+                    .font(LyricTypography.swiftUIFont)
+                    .tracking(LyricTypography.tracking)
+                    .foregroundStyle(.white)
+            }
+        }
+    }
+}
+
 private struct ActiveLyricLineView: View {
     let line: LyricLine
     let lineStart: Double
     let vocalEnd: Double
     let liveTime: Double
-    let fontSize: CGFloat
     let reduceMotion: Bool
     let softened: Bool
 
     private var isSpacelessScript: Bool {
-        !line.text.contains(" ") && line.text.count > 6
+        LyricTypography.isSpaceless(line.text)
     }
 
     private var tokens: [TimedWordToken] {
@@ -162,23 +209,7 @@ private struct ActiveLyricLineView: View {
             }
         }
 
-        let rawPieces: [String]
-        if isSpacelessScript {
-            var chunks: [String] = []
-            var current = ""
-            for ch in line.text {
-                current.append(ch)
-                if current.count >= 2 {
-                    chunks.append(current)
-                    current = ""
-                }
-            }
-            if !current.isEmpty { chunks.append(current) }
-            rawPieces = chunks
-        } else {
-            rawPieces = line.text.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
-        }
-
+        let rawPieces = LyricTypography.splitTokens(line.text)
         guard !rawPieces.isEmpty else { return [] }
         let weights = rawPieces.map { Double(max(2, $0.count)) + 1.15 }
         let totalWeight = weights.reduce(0, +)
@@ -196,31 +227,31 @@ private struct ActiveLyricLineView: View {
     }
 
     var body: some View {
-        let spacing: CGFloat = isSpacelessScript ? 0 : 4.8
-        let font = Font.system(size: fontSize, weight: .bold, design: .default)
+        let spacing: CGFloat = isSpacelessScript ? 0 : LyricTypography.exactSpaceWidth
+        let cachedTokens = tokens
 
-        LyricWordFlowLayout(wordSpacing: spacing, lineSpacing: 2.5) {
-            ForEach(tokens) { token in
+        LyricWordFlowLayout(wordSpacing: spacing, lineSpacing: LyricTypography.lineSpacing) {
+            ForEach(cachedTokens) { token in
                 let progress = max(0, min(1, (liveTime - token.start) / max(0.08, token.end - token.start)))
-                wordView(token.text, progress: progress, font: font)
+                wordView(token.text, progress: progress)
             }
         }
         .opacity(softened ? 0.68 : 1.0)
     }
 
     @ViewBuilder
-    private func wordView(_ text: String, progress: Double, font: Font) -> some View {
+    private func wordView(_ text: String, progress: Double) -> some View {
         let baseOpacity = 0.34
         if progress <= 0.001 {
             Text(text)
-                .font(font)
-                .tracking(-0.2)
+                .font(LyricTypography.swiftUIFont)
+                .tracking(LyricTypography.tracking)
                 .foregroundStyle(.white.opacity(baseOpacity))
         } else if progress >= 0.999 {
             let glow = softened ? 0.08 : 0.22
             Text(text)
-                .font(font)
-                .tracking(-0.2)
+                .font(LyricTypography.swiftUIFont)
+                .tracking(LyricTypography.tracking)
                 .foregroundStyle(.white)
                 .shadow(color: .white.opacity(glow), radius: 5.5)
                 .offset(y: reduceMotion ? 0 : -0.45)
@@ -230,13 +261,13 @@ private struct ActiveLyricLineView: View {
             let glow = (0.48 * wave + 0.16 * progress) * (softened ? 0.5 : 1.0)
 
             Text(text)
-                .font(font)
-                .tracking(-0.2)
+                .font(LyricTypography.swiftUIFont)
+                .tracking(LyricTypography.tracking)
                 .foregroundStyle(.white.opacity(baseOpacity))
                 .overlay {
                     Text(text)
-                        .font(font)
-                        .tracking(-0.2)
+                        .font(LyricTypography.swiftUIFont)
+                        .tracking(LyricTypography.tracking)
                         .foregroundStyle(.white)
                         .mask {
                             GeometryReader { geo in
@@ -259,92 +290,228 @@ private struct ActiveLyricLineView: View {
                         }
                 }
                 .shadow(color: .white.opacity(glow), radius: 7)
-                .scaleEffect(reduceMotion ? 1.0 : (1.0 + 0.02 * wave))
+                .scaleEffect(reduceMotion ? 1.0 : (1.0 + 0.018 * wave))
                 .offset(y: lift)
         }
     }
 }
 
-// MARK: - Single Lyric Row (Optical Depth-of-Field Blur + Hover + Tactile Seek)
+// MARK: - Explicit 60Hz Critically-Damped Spring Physics Engine (Apple Music Cascade)
+
+@MainActor
+private final class LyricsSpringEngine {
+    struct RowState {
+        var offset: Double
+        var velocity: Double
+        var targetOffset: Double
+        var delayUntil: TimeInterval
+        var blur: Double
+        var opacity: Double
+        var scale: Double
+    }
+
+    private var songID: String = ""
+    private var lastFrameTime: TimeInterval?
+    private var rows: [Int: RowState] = [:]
+    private(set) var isSettled = true
+
+    func reset() {
+        songID = ""
+        lastFrameTime = nil
+        rows.removeAll()
+        isSettled = true
+    }
+
+    func step(
+        now: TimeInterval,
+        songID: String,
+        lineCount: Int,
+        activeIndex: Int?,
+        isSynced: Bool,
+        isBrowsing: Bool,
+        hoveredIndex: Int?,
+        reduceMotion: Bool,
+        targetOffsetForIndex: (Int) -> Double
+    ) -> [RowState] {
+        let isNewSong = self.songID != songID || rows.count != lineCount
+        if isNewSong {
+            self.songID = songID
+            self.rows.removeAll(keepingCapacity: true)
+            self.lastFrameTime = now
+        }
+
+        let dt: Double
+        if let prev = lastFrameTime {
+            dt = max(1.0 / 240.0, min(1.0 / 20.0, now - prev))
+        } else {
+            dt = 1.0 / 60.0
+        }
+        lastFrameTime = now
+
+        var result: [RowState] = []
+        result.reserveCapacity(lineCount)
+        var anyMoving = false
+
+        let anchor = activeIndex ?? -1
+
+        for idx in 0..<lineCount {
+            let targetOffset = targetOffsetForIndex(idx)
+            let isActive = isSynced && activeIndex == idx
+            let isHovered = hoveredIndex == idx
+            let signedDistance = isSynced ? (idx - anchor) : 0
+
+            let targetBlur: Double = {
+                guard isSynced, !reduceMotion else { return 0 }
+                if isBrowsing || isHovered || isActive { return 0 }
+                let d = abs(signedDistance)
+                switch d {
+                case 0: return 0
+                case 1: return signedDistance < 0 ? 1.95 : 1.25
+                case 2: return signedDistance < 0 ? 3.15 : 2.45
+                default: return min(4.8, 2.1 + Double(d) * 0.78)
+                }
+            }()
+
+            let targetOpacity: Double = {
+                if !isSynced { return isHovered ? 0.96 : 0.78 }
+                if isActive { return 1.0 }
+                if isHovered { return 0.94 }
+                if isBrowsing { return 0.68 }
+                let d = abs(signedDistance)
+                switch d {
+                case 1: return signedDistance < 0 ? 0.27 : 0.44
+                case 2: return signedDistance < 0 ? 0.16 : 0.27
+                default: return signedDistance < 0 ? 0.11 : 0.16
+                }
+            }()
+
+            let targetScale: Double = {
+                guard isSynced, !reduceMotion else { return 1.0 }
+                if isActive { return 1.0 }
+                if isHovered { return 0.975 }
+                if isBrowsing { return 0.95 }
+                switch abs(signedDistance) {
+                case 1: return 0.94
+                case 2: return 0.91
+                default: return 0.89
+                }
+            }()
+
+            var state: RowState
+            if let existing = rows[idx], !isNewSong {
+                state = existing
+            } else {
+                // First frame of a song: start cleanly in place with zero initial fly-in.
+                state = RowState(
+                    offset: targetOffset,
+                    velocity: 0,
+                    targetOffset: targetOffset,
+                    delayUntil: now,
+                    blur: targetBlur,
+                    opacity: targetOpacity,
+                    scale: targetScale
+                )
+            }
+
+            // Detect a new target offset and assign collision-free Apple Music cascade delay.
+            if abs(targetOffset - state.targetOffset) > 0.5 {
+                let movingUp = targetOffset < state.offset
+                state.targetOffset = targetOffset
+                if reduceMotion {
+                    state.offset = targetOffset
+                    state.velocity = 0
+                    state.delayUntil = now
+                } else if isBrowsing {
+                    state.delayUntil = now
+                } else {
+                    let delta = idx - anchor
+                    let delay: Double
+                    if movingUp {
+                        // Outgoing lines (delta < 0) start FIRST (delay 0) to clear space,
+                        // then active (delta == 0) and upcoming lines ripple upward behind them.
+                        if delta < 0 {
+                            delay = 0
+                        } else {
+                            delay = min(0.24, 0.032 + Double(delta) * 0.036)
+                        }
+                    } else {
+                        // Moving down (seeking earlier): lower lines clear space first.
+                        if delta > 0 {
+                            delay = 0
+                        } else {
+                            delay = min(0.22, 0.030 + Double(-delta) * 0.034)
+                        }
+                    }
+                    state.delayUntil = now + delay
+                }
+            }
+
+            // Integrate critically-damped spring for smooth Apple Music glide (rate 8.2 ≈ 0.62s settle).
+            if reduceMotion {
+                state.offset = targetOffset
+                state.velocity = 0
+                state.blur = targetBlur
+                state.opacity = targetOpacity
+                state.scale = targetScale
+            } else {
+                if now >= state.delayUntil {
+                    let rate = isBrowsing ? 28.0 : 8.2
+                    let distance = state.offset - state.targetOffset
+                    let slope = state.velocity + rate * distance
+                    let decay = exp(-rate * dt)
+                    state.offset = state.targetOffset + (distance + slope * dt) * decay
+                    state.velocity = (state.velocity - rate * slope * dt) * decay
+                    if abs(state.offset - state.targetOffset) < 0.08 && abs(state.velocity) < 0.4 {
+                        state.offset = state.targetOffset
+                        state.velocity = 0
+                    } else {
+                        anyMoving = true
+                    }
+                } else {
+                    anyMoving = true
+                }
+
+                // Smooth exponential interpolation for blur, opacity, and scale.
+                let focusAlpha = 1.0 - exp(-9.5 * dt)
+                state.blur += (targetBlur - state.blur) * focusAlpha
+                state.opacity += (targetOpacity - state.opacity) * focusAlpha
+                state.scale += (targetScale - state.scale) * focusAlpha
+
+                if abs(state.blur - targetBlur) < 0.015 { state.blur = targetBlur } else { anyMoving = true }
+                if abs(state.opacity - targetOpacity) < 0.004 { state.opacity = targetOpacity } else { anyMoving = true }
+                if abs(state.scale - targetScale) < 0.0008 { state.scale = targetScale } else { anyMoving = true }
+            }
+
+            rows[idx] = state
+            result.append(state)
+        }
+
+        isSettled = !anyMoving
+        return result
+    }
+}
+
+// MARK: - Single Lyric Row (Driven Directly by 60Hz Spring State)
 
 private struct AppleMusicLyricRow: View {
     let line: LyricLine
-    let index: Int
-    let activeIndex: Int?
-    let isSynced: Bool
-    let isBrowsing: Bool
+    let isActive: Bool
     let isHovered: Bool
+    let isNearViewport: Bool
     let liveTime: Double
     let vocalEnd: Double
     let inInterludeAfterLine: Bool
+    let blurRadius: CGFloat
+    let rowOpacity: Double
+    let rowScale: CGFloat
     let reduceMotion: Bool
     let onTap: () -> Void
     let onHoverChanged: (Bool) -> Void
 
     @State private var isPressed = false
 
-    private static let fontSize: CGFloat = 18.0
-
-    private var isActive: Bool {
-        isSynced && activeIndex == index
-    }
-
-    private var signedDistance: Int {
-        guard isSynced else { return 0 }
-        // During song intro (activeIndex == nil), treat focal anchor as -1
-        // so line 0 sits softly poised (+1) right below the breathing intro dots.
-        let anchor = activeIndex ?? -1
-        return index - anchor
-    }
-
-    private var blurRadius: CGFloat {
-        guard isSynced, !reduceMotion else { return 0 }
-        if isBrowsing || isHovered || isActive { return 0 }
-        let d = abs(signedDistance)
-        switch d {
-        case 0: return 0
-        case 1: return signedDistance < 0 ? 1.95 : 1.25
-        case 2: return signedDistance < 0 ? 3.15 : 2.45
-        default: return min(4.8, 2.1 + CGFloat(d) * 0.78)
-        }
-    }
-
-    private var textOpacity: Double {
-        if !isSynced {
-            return isHovered ? 0.96 : 0.78
-        }
-        if isActive { return 1.0 }
-        if isHovered { return 0.94 }
-        if isBrowsing { return 0.68 }
-        let d = abs(signedDistance)
-        switch d {
-        case 1: return signedDistance < 0 ? 0.27 : 0.44
-        case 2: return signedDistance < 0 ? 0.16 : 0.27
-        default: return signedDistance < 0 ? 0.11 : 0.16
-        }
-    }
-
-    private var scaleFactor: CGFloat {
-        guard isSynced, !reduceMotion else { return isPressed ? 0.97 : 1.0 }
-        let base: CGFloat
-        if isActive {
-            base = 1.0
-        } else if isHovered {
-            base = 0.975
-        } else if isBrowsing {
-            base = 0.95
-        } else {
-            switch abs(signedDistance) {
-            case 1: base = 0.935
-            case 2: base = 0.905
-            default: base = 0.885
-            }
-        }
-        return isPressed ? base * 0.965 : base
-    }
-
     var body: some View {
-        let focusAnim: Animation? = reduceMotion ? nil : .spring(response: 0.46, dampingFraction: 0.84)
+        let pressScale: CGFloat = isPressed && !reduceMotion ? 0.965 : 1.0
 
         Group {
             if isActive, let start = line.time {
@@ -353,19 +520,14 @@ private struct AppleMusicLyricRow: View {
                     lineStart: start,
                     vocalEnd: vocalEnd,
                     liveTime: liveTime,
-                    fontSize: Self.fontSize,
                     reduceMotion: reduceMotion,
                     softened: inInterludeAfterLine
                 )
             } else {
-                Text(line.text)
-                    .font(.system(size: Self.fontSize, weight: .bold, design: .default))
-                    .tracking(-0.2)
-                    .lineSpacing(2.5)
-                    .foregroundStyle(.white.opacity(textOpacity))
-                    .multilineTextAlignment(.leading)
+                StaticLyricLineView(text: line.text)
             }
         }
+        .opacity(rowOpacity)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
@@ -387,11 +549,10 @@ private struct AppleMusicLyricRow: View {
                     .padding(.trailing, 6)
                     .padding(.bottom, 4)
                     .allowsHitTesting(false)
-                    .transition(.opacity.combined(with: .scale(scale: 0.9)))
             }
         }
-        .scaleEffect(scaleFactor, anchor: .leading)
-        .blur(radius: blurRadius)
+        .scaleEffect(rowScale * pressScale, anchor: .leading)
+        .blur(radius: isNearViewport ? blurRadius : 0)
         .contentShape(Rectangle())
         .onHover { hovering in
             onHoverChanged(hovering)
@@ -407,86 +568,91 @@ private struct AppleMusicLyricRow: View {
             }
             onTap()
         }
-        .animation(focusAnim, value: blurRadius)
-        .animation(focusAnim, value: textOpacity)
-        .animation(reduceMotion ? nil : .spring(response: 0.44, dampingFraction: 0.78), value: scaleFactor)
-        .animation(.easeOut(duration: 0.16), value: isHovered)
     }
 }
 
-// MARK: - Apple Music Lyrics Stage
+// MARK: - Apple Music Lyrics Stage (60Hz Frame-Locked Physics Engine)
 
 struct AppleMusicLyricsView: View {
     let scene: NowPlayingScene
 
+    private struct InterludeState {
+        let afterIndex: Int
+        let progress: Double
+    }
+
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var measuredHeights: [Int: CGFloat] = [:]
-    @State private var hoveredID: Int?
+    @State private var engine = LyricsSpringEngine()
+    @State private var rowHeights: [Int: CGFloat] = [:]
+    @State private var hoveredIndex: Int?
     @State private var isBrowsing = false
     @State private var manualScrollY: CGFloat = 0
     @State private var browseResumeTask: Task<Void, Never>?
-    @State private var lastActiveIndex: Int?
-    @State private var cascadeDirection = 1 // 1 = forward (wave downward), -1 = backward
+    @State private var startedAt = Date.now
+    @State private var wakeUntil = Date.distantPast
 
     private static let viewportHeight: CGFloat = 216
     private static let horizontalInset: CGFloat = 12
     private static let textColumnWidth: CGFloat = PlayerLayout.width - 44 // 350 - 2*(12+10)
-    private static let lineGap: CGFloat = 5
-    private static let focalAnchorRatio: CGFloat = 0.23
-    private static let measureFont = NSFont.systemFont(ofSize: 18.0, weight: .bold)
+    private static let rowSpacing: CGFloat = 8
+    private static let focalY: CGFloat = 46
+    private static let measureFont = NSFont.systemFont(ofSize: LyricTypography.fontSize, weight: .bold)
 
     var body: some View {
         let player = scene.player
         let song = player.song
         let lines = song.lines
         let isSynced = player.hasSyncedLyrics
-        let shouldTick = player.playing && scene.expansion > 0.05 && scene.reveal > 0.05
+        let visible = scene.expansion > 0.05 && scene.reveal > 0.05
+        let awake = Date() < wakeUntil
+        let shouldTick = visible && (player.playing || player.scrubbing || isBrowsing || hoveredIndex != nil || awake || !engine.isSettled)
 
-        ZStack {
-            // Subtle breathing artwork color glow behind the lyrics.
-            LyricsAmbientGlow(
-                palette: player.currentPalette,
-                playing: shouldTick,
-                reduceMotion: reduceMotion
-            )
-            .frame(width: PlayerLayout.width, height: Self.viewportHeight)
-            .clipped()
-            .mask {
-                LinearGradient(
-                    stops: [
-                        .init(color: .clear, location: 0),
-                        .init(color: .black, location: 0.18),
-                        .init(color: .black, location: 0.88),
-                        .init(color: .clear, location: 1.0),
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
+        TimelineView(.animation(minimumInterval: 1 / 60, paused: !shouldTick)) { timeline in
+            let ambientTime = max(0, timeline.date.timeIntervalSince(startedAt))
+            let liveTime = player.livePlaybackTime(at: timeline.date)
+
+            ZStack {
+                LyricsAmbientGlow(
+                    palette: player.currentPalette,
+                    time: ambientTime,
+                    reduceMotion: reduceMotion
                 )
-            }
+                .frame(width: PlayerLayout.width, height: Self.viewportHeight)
+                .clipped()
+                .mask {
+                    LinearGradient(
+                        stops: [
+                            .init(color: .clear, location: 0),
+                            .init(color: .black, location: 0.18),
+                            .init(color: .black, location: 0.88),
+                            .init(color: .clear, location: 1.0),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                }
 
-            if lines.isEmpty {
-                emptyState
-            } else {
-                TimelineView(.animation(minimumInterval: 1 / 60, paused: !shouldTick)) { timeline in
-                    let liveTime = player.livePlaybackTime(at: timeline.date)
-                    let activeIndex = player.activeLyricIndex(at: liveTime)
+                if lines.isEmpty {
+                    emptyState
+                } else {
                     lyricsStage(
-                        song: song,
+                        songID: song.id,
                         lines: lines,
                         isSynced: isSynced,
+                        now: timeline.date.timeIntervalSinceReferenceDate,
                         liveTime: liveTime,
-                        activeIndex: activeIndex,
                         songDuration: player.duration
                     )
                 }
-                .id(song.id)
-                .transition(.opacity)
             }
         }
         .frame(width: PlayerLayout.width, height: Self.viewportHeight)
         .clipped()
         .onChange(of: song.id) { _, _ in
             resetForNewSong()
+        }
+        .onChange(of: player.elapsed) { _, _ in
+            if !player.playing { wakeUntil = Date().addingTimeInterval(1.2) }
         }
         .onAppear {
             installScrollHandler()
@@ -514,52 +680,112 @@ struct AppleMusicLyricsView: View {
         .padding(.horizontal, 28)
     }
 
-    // MARK: - Core Lyrics Stage & Spring Cascade
+    // MARK: - Physics-Driven Lyrics Stage
 
     @ViewBuilder
     private func lyricsStage(
-        song: Player.Song,
+        songID: String,
         lines: [LyricLine],
         isSynced: Bool,
+        now: TimeInterval,
         liveTime: Double,
-        activeIndex: Int?,
         songDuration: Double
     ) -> some View {
-        let heights = lines.map { rowHeight(for: $0) }
-        let positions = computePositions(heights: heights)
-        let totalContentHeight = (positions.last ?? 0) + (heights.last ?? 0)
-
+        let player = scene.player
+        let activeIndex = player.activeLyricIndex(at: liveTime)
         let introState = introInterludeState(lines: lines, liveTime: liveTime)
         let midInterlude = activeIndex.flatMap { idx in
             midSongInterludeState(lines: lines, activeIndex: idx, liveTime: liveTime, songDuration: songDuration)
         }
+        let showIntro = isSynced && introState != nil && !isBrowsing
 
-        let focalY = Self.viewportHeight * Self.focalAnchorRatio
+        let heights = lines.map { resolvedRowHeight(for: $0) }
+        let naturalYs = computeNaturalYs(heights: heights)
+        let focalY = Self.focalY
+
         let autoScrollY: CGFloat = {
             guard isSynced else { return 0 }
-            if introState != nil {
-                // During song intro, place line 0 cleanly below the intro dots (dots sit at focalY, ~20pt tall).
+            if showIntro {
                 return -(focalY + 34)
             }
-            guard let activeIndex, activeIndex < positions.count else { return 0 }
-            let extraShift: CGFloat = midInterlude != nil ? 14 : 0
-            return positions[activeIndex] - focalY + extraShift
+            guard let activeIndex, activeIndex < naturalYs.count else { return -focalY }
+            let extraShift: CGFloat = midInterlude != nil ? 10 : 0
+            return naturalYs[activeIndex] - focalY + extraShift
         }()
 
-        let minScroll: CGFloat = -(focalY + 34)
-        let maxScroll: CGFloat = max(0, totalContentHeight - Self.viewportHeight * 0.68)
-        let activeScrollY = isBrowsing ? manualScrollY : autoScrollY
+        let targetScrollY = isBrowsing ? manualScrollY : autoScrollY
 
-        // Render a generous window around the visible scroll region for silky 120 Hz Liquid Glass.
-        let visibleIndices = Array(visibleIndexRange(
-            positions: positions,
-            heights: heights,
-            scrollY: activeScrollY,
-            count: lines.count
-        ))
+        let rowStates = engine.step(
+            now: now,
+            songID: songID,
+            lineCount: lines.count,
+            activeIndex: activeIndex,
+            isSynced: isSynced,
+            isBrowsing: isBrowsing,
+            hoveredIndex: hoveredIndex,
+            reduceMotion: reduceMotion
+        ) { idx in
+            let interludePush: CGFloat = {
+                guard !isBrowsing, let interlude = midInterlude, idx > interlude.afterIndex else { return 0 }
+                return 34
+            }()
+            return Double(-targetScrollY + interludePush)
+        }
 
         ZStack(alignment: .topLeading) {
-            // Song Intro Breathing Dots (cleanly above line 0 before vocals enter)
+            VStack(alignment: .leading, spacing: Self.rowSpacing) {
+                ForEach(Array(lines.enumerated()), id: \.element.id) { idx, line in
+                    let state = rowStates[idx]
+                    let visualTop = naturalYs[idx] + CGFloat(state.offset)
+                    let visualBottom = visualTop + heights[idx]
+                    let isNear = visualBottom > -140 && visualTop < (Self.viewportHeight + 140)
+                    let isInteractive = visualTop >= -4 && visualBottom <= (Self.viewportHeight + 14)
+                    let vocalEnd = estimatedVocalEnd(lines: lines, index: idx, songDuration: songDuration)
+                    let inInterludeAfter = midInterlude?.afterIndex == idx
+
+                    AppleMusicLyricRow(
+                        line: line,
+                        isActive: isSynced && activeIndex == idx,
+                        isHovered: isInteractive && hoveredIndex == idx,
+                        isNearViewport: isNear,
+                        liveTime: liveTime,
+                        vocalEnd: vocalEnd,
+                        inInterludeAfterLine: inInterludeAfter,
+                        blurRadius: CGFloat(state.blur),
+                        rowOpacity: state.opacity,
+                        rowScale: CGFloat(state.scale),
+                        reduceMotion: reduceMotion,
+                        onTap: {
+                            guard isInteractive, let t = line.time else { return }
+                            exitBrowseMode()
+                            scene.player.seek(to: t)
+                            scene.player.commitSeek()
+                        },
+                        onHoverChanged: { hovering in
+                            if hovering && isInteractive {
+                                hoveredIndex = idx
+                            } else if hoveredIndex == idx {
+                                hoveredIndex = nil
+                            }
+                        }
+                    )
+                    .allowsHitTesting(isInteractive)
+                    .padding(.horizontal, Self.horizontalInset)
+                    .background {
+                        GeometryReader { geo in
+                            Color.clear
+                                .onAppear { updateRowHeight(geo.size.height, for: line.id) }
+                                .onChange(of: geo.size.height) { _, newHeight in
+                                    updateRowHeight(newHeight, for: line.id)
+                                }
+                        }
+                    }
+                    .offset(y: CGFloat(state.offset))
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+
+            // Song Intro Breathing Dots positioned cleanly above line 0.
             if let intro = introState, !isBrowsing {
                 InstrumentalDotsView(
                     progress: intro.progress,
@@ -568,73 +794,12 @@ struct AppleMusicLyricsView: View {
                 )
                 .padding(.horizontal, Self.horizontalInset + 10)
                 .offset(y: focalY - 2)
-                .transition(.opacity.combined(with: .scale(scale: 0.72, anchor: .leading)))
             }
 
-            ForEach(visibleIndices, id: \.self) { idx in
-                let line = lines[idx]
-                let baseY = positions[idx] - activeScrollY
-                // Push upcoming lines cleanly down when an inline instrumental interlude opens.
-                let interludeOffset: CGFloat = {
-                    guard !isBrowsing, let interlude = midInterlude, idx > interlude.afterIndex else { return 0 }
-                    return 34
-                }()
-                let targetY = baseY + interludeOffset
-                let rowH = heights[idx]
-                // Only allow hover/tap for rows safely inside the visible lyrics viewport
-                // so partially scrolled-out lines can never overlap LiquidGlassTabBar or transport controls.
-                let isInteractive = targetY >= -4 && (targetY + rowH) <= (Self.viewportHeight + 14)
-                let vocalEnd = estimatedVocalEnd(lines: lines, index: idx, songDuration: songDuration)
-                let inInterludeAfter = midInterlude?.afterIndex == idx
-
-                AppleMusicLyricRow(
-                    line: line,
-                    index: idx,
-                    activeIndex: activeIndex,
-                    isSynced: isSynced,
-                    isBrowsing: isBrowsing,
-                    isHovered: isInteractive && hoveredID == line.id,
-                    liveTime: liveTime,
-                    vocalEnd: vocalEnd,
-                    inInterludeAfterLine: inInterludeAfter,
-                    reduceMotion: reduceMotion,
-                    onTap: {
-                        guard isInteractive, let t = line.time else { return }
-                        exitBrowseMode(immediate: false)
-                        scene.player.seek(to: t)
-                        scene.player.commitSeek()
-                    },
-                    onHoverChanged: { hovering in
-                        if hovering && isInteractive {
-                            hoveredID = line.id
-                        } else if hoveredID == line.id {
-                            hoveredID = nil
-                        }
-                    }
-                )
-                .allowsHitTesting(isInteractive)
-                .padding(.horizontal, Self.horizontalInset)
-                .background {
-                    GeometryReader { geo in
-                        Color.clear
-                            .onAppear {
-                                updateMeasuredHeight(geo.size.height, for: line.id)
-                            }
-                            .onChange(of: geo.size.height) { _, newHeight in
-                                updateMeasuredHeight(newHeight, for: line.id)
-                            }
-                    }
-                }
-                .offset(y: targetY)
-                .animation(
-                    cascadeAnimation(for: idx, activeIndex: activeIndex, isBrowsing: isBrowsing),
-                    value: targetY
-                )
-            }
-
-            // Mid-song Instrumental Interlude Dots centered inside the 39pt gap between verses
-            if let interlude = midInterlude, !isBrowsing, interlude.afterIndex < positions.count {
-                let dotsY = positions[interlude.afterIndex] + heights[interlude.afterIndex] - activeScrollY + 9
+            // Mid-song Instrumental Interlude Dots tracking afterIndex's live spring position.
+            if let interlude = midInterlude, !isBrowsing, interlude.afterIndex < naturalYs.count {
+                let anchorOffset = CGFloat(rowStates[interlude.afterIndex].offset)
+                let dotsY = naturalYs[interlude.afterIndex] + heights[interlude.afterIndex] + anchorOffset + 10
                 InstrumentalDotsView(
                     progress: interlude.progress,
                     time: liveTime,
@@ -642,11 +807,6 @@ struct AppleMusicLyricsView: View {
                 )
                 .padding(.horizontal, Self.horizontalInset + 10)
                 .offset(y: dotsY)
-                .transition(.opacity.combined(with: .scale(scale: 0.72, anchor: .leading)))
-                .animation(
-                    reduceMotion ? nil : .spring(response: 0.55, dampingFraction: 0.84),
-                    value: dotsY
-                )
             }
         }
         .frame(width: PlayerLayout.width, height: Self.viewportHeight, alignment: .topLeading)
@@ -667,7 +827,7 @@ struct AppleMusicLyricsView: View {
         .overlay(alignment: .bottomTrailing) {
             if isSynced && isBrowsing && abs(manualScrollY - autoScrollY) > 22 {
                 Button {
-                    exitBrowseMode(immediate: false)
+                    exitBrowseMode()
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "waveform")
@@ -686,48 +846,11 @@ struct AppleMusicLyricsView: View {
                 .buttonStyle(.plain)
                 .padding(.trailing, 16)
                 .padding(.bottom, 10)
-                .transition(.opacity.combined(with: .scale(scale: 0.86)))
             }
-        }
-        .animation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.82), value: isBrowsing)
-        .onChange(of: activeIndex) { oldVal, newVal in
-            if let oldVal, let newVal, oldVal != newVal {
-                cascadeDirection = newVal > oldVal ? 1 : -1
-            }
-            lastActiveIndex = newVal
-        }
-        .onAppear {
-            lastActiveIndex = activeIndex
-            manualScrollY = max(minScroll, min(maxScroll, autoScrollY))
         }
     }
 
-    // MARK: - Animation & Timing Helpers
-
-    private func cascadeAnimation(for index: Int, activeIndex: Int?, isBrowsing: Bool) -> Animation? {
-        if reduceMotion { return nil }
-        if isBrowsing {
-            // Track user scroll 1:1 with zero elastic lag.
-            return .interactiveSpring(response: 0.16, dampingFraction: 0.94)
-        }
-        guard let activeIndex else {
-            return .spring(response: 0.56, dampingFraction: 0.85)
-        }
-        let delta = index - activeIndex
-        let delay: Double
-        if cascadeDirection >= 0 {
-            if delta < 0 {
-                delay = 0
-            } else if delta == 0 {
-                delay = 0.016
-            } else {
-                delay = min(0.24, 0.02 + Double(delta) * 0.036)
-            }
-        } else {
-            delay = min(0.14, Double(abs(delta)) * 0.020)
-        }
-        return .spring(response: 0.62, dampingFraction: 0.84).delay(delay)
-    }
+    // MARK: - Timing & Height Helpers
 
     private func estimatedVocalEnd(lines: [LyricLine], index: Int, songDuration: Double) -> Double {
         let line = lines[index]
@@ -738,17 +861,11 @@ struct AppleMusicLyricsView: View {
         if !line.words.isEmpty, let lastWord = line.words.last {
             return min(explicitEnd, max(lastWord.time + 0.45, start + 0.5))
         }
-        // Cap vocal duration to natural singing cadence so instrumental breaks aren't stretched.
         let natural = max(1.35, min(Double(line.text.count) * 0.088 + 0.65, 7.2))
         if slot > natural + 2.8 {
             return start + natural
         }
         return max(start + 0.4, explicitEnd - 0.06)
-    }
-
-    private struct InterludeState {
-        let afterIndex: Int
-        let progress: Double
     }
 
     private func introInterludeState(lines: [LyricLine], liveTime: Double) -> InterludeState? {
@@ -776,10 +893,8 @@ struct AppleMusicLyricsView: View {
         return InterludeState(afterIndex: activeIndex, progress: max(0, min(1, progress)))
     }
 
-    // MARK: - Height Measurement & Windowing
-
-    private func rowHeight(for line: LyricLine) -> CGFloat {
-        if let measured = measuredHeights[line.id], measured > 10 {
+    private func resolvedRowHeight(for line: LyricLine) -> CGFloat {
+        if let measured = rowHeights[line.id], measured > 10 {
             return measured
         }
         let attrs: [NSAttributedString.Key: Any] = [.font: Self.measureFont]
@@ -788,49 +903,25 @@ struct AppleMusicLyricsView: View {
             options: [.usesLineFragmentOrigin, .usesFontLeading],
             attributes: attrs
         )
-        // Account for lineSpacing(2.5) + vertical row padding (12)
         let approxLines = max(1, ceil(rect.height / 21.5))
-        return ceil(rect.height + (approxLines - 1) * 2.5) + 12
+        return ceil(rect.height + (approxLines - 1) * LyricTypography.lineSpacing) + 12
     }
 
-    private func updateMeasuredHeight(_ height: CGFloat, for id: Int) {
+    private func updateRowHeight(_ height: CGFloat, for id: Int) {
         guard height > 10 else { return }
-        if let existing = measuredHeights[id], abs(existing - height) < 0.75 { return }
-        measuredHeights[id] = height
+        if let existing = rowHeights[id], abs(existing - height) < 0.5 { return }
+        rowHeights[id] = height
     }
 
-    private func computePositions(heights: [CGFloat]) -> [CGFloat] {
+    private func computeNaturalYs(heights: [CGFloat]) -> [CGFloat] {
         var result: [CGFloat] = []
         result.reserveCapacity(heights.count)
         var y: CGFloat = 0
         for h in heights {
             result.append(y)
-            y += h + Self.lineGap
+            y += h + Self.rowSpacing
         }
         return result
-    }
-
-    private func visibleIndexRange(
-        positions: [CGFloat],
-        heights: [CGFloat],
-        scrollY: CGFloat,
-        count: Int
-    ) -> Range<Int> {
-        guard count > 0 else { return 0..<0 }
-        let topLimit = scrollY - 160
-        let bottomLimit = scrollY + Self.viewportHeight + 220
-
-        var start = 0
-        while start < count && positions[start] + heights[start] < topLimit {
-            start += 1
-        }
-        var end = start
-        while end < count && positions[end] <= bottomLimit {
-            end += 1
-        }
-        let paddedStart = max(0, start - 2)
-        let paddedEnd = min(count, end + 3)
-        return paddedStart..<paddedEnd
     }
 
     // MARK: - Manual Trackpad / Wheel Browsing
@@ -840,27 +931,25 @@ struct AppleMusicLyricsView: View {
             let lines = scene.player.song.lines
             guard !lines.isEmpty else { return false }
 
-            let heights = lines.map { rowHeight(for: $0) }
-            let positions = computePositions(heights: heights)
-            let totalHeight = (positions.last ?? 0) + (heights.last ?? 0)
-            let focalY = Self.viewportHeight * Self.focalAnchorRatio
+            let heights = lines.map { resolvedRowHeight(for: $0) }
+            let naturalYs = computeNaturalYs(heights: heights)
+            let totalHeight = (naturalYs.last ?? 0) + (heights.last ?? 0)
+            let focalY = Self.focalY
             let minY: CGFloat = scene.player.hasSyncedLyrics ? -focalY * 0.65 : -8
             let maxY: CGFloat = max(minY, totalHeight - Self.viewportHeight * 0.68)
 
             if !isBrowsing {
-                // Seed manual scroll from the current auto-synced anchor so there is zero jump.
                 let liveTime = scene.player.livePlaybackTime(at: Date())
                 if scene.player.hasSyncedLyrics,
                    let active = scene.player.activeLyricIndex(at: liveTime),
-                   active < positions.count {
-                    manualScrollY = positions[active] - focalY
+                   active < naturalYs.count {
+                    manualScrollY = naturalYs[active] - focalY
                 } else {
                     manualScrollY = max(minY, min(maxY, manualScrollY))
                 }
                 isBrowsing = true
             }
 
-            // macOS scrollingDeltaY already respects Natural Scrolling.
             var proposed = manualScrollY - CGFloat(deltaY)
             if proposed < minY {
                 proposed = minY - (minY - proposed) * 0.22
@@ -869,17 +958,11 @@ struct AppleMusicLyricsView: View {
             }
             manualScrollY = proposed
 
-            // Snap rubber-band edges softly on gesture end.
             if phase.contains(.ended) || momentumPhase.contains(.ended) || phase.contains(.cancelled) {
                 let clamped = max(minY, min(maxY, manualScrollY))
-                if abs(clamped - manualScrollY) > 0.5 {
-                    withAnimation(.spring(response: 0.36, dampingFraction: 0.82)) {
-                        manualScrollY = clamped
-                    }
-                }
+                manualScrollY = clamped
             }
 
-            // For synced lyrics, auto-return to live active tracking after ~3.4s of idle reading.
             if scene.player.hasSyncedLyrics {
                 scheduleBrowseResume()
             }
@@ -892,28 +975,22 @@ struct AppleMusicLyricsView: View {
         browseResumeTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(3.4))
             guard !Task.isCancelled else { return }
-            exitBrowseMode(immediate: false)
+            exitBrowseMode()
         }
     }
 
-    private func exitBrowseMode(immediate: Bool) {
+    private func exitBrowseMode() {
         browseResumeTask?.cancel()
         browseResumeTask = nil
-        if immediate || reduceMotion {
-            isBrowsing = false
-        } else {
-            withAnimation(.spring(response: 0.52, dampingFraction: 0.86)) {
-                isBrowsing = false
-            }
-        }
+        isBrowsing = false
+        wakeUntil = Date().addingTimeInterval(1.2)
     }
 
     private func resetForNewSong() {
-        measuredHeights.removeAll()
-        hoveredID = nil
-        lastActiveIndex = nil
-        cascadeDirection = 1
+        engine.reset()
+        rowHeights.removeAll()
+        hoveredIndex = nil
         manualScrollY = 0
-        exitBrowseMode(immediate: true)
+        exitBrowseMode()
     }
 }

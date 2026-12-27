@@ -3,8 +3,8 @@ set -eu
 cd "$(dirname "$0")/.."
 
 arch="universal"
-version="1.0.0"
-build_number="1"
+version="1.1.0"
+build_number="2"
 out_dir=".build/dist"
 format="dmg"
 

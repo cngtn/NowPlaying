@@ -56,7 +56,11 @@ private struct GlyphProbe: NSViewRepresentable {
             var finished = false
             Task {
                 let bridge = MediaBridge()
-                let snap = await bridge.fetchSnapshot()
+                var snap = await bridge.fetchSnapshot()
+                if let first = snap, first.lyrics.isEmpty {
+                    try? await Task.sleep(for: .milliseconds(1800))
+                    snap = await bridge.fetchSnapshot()
+                }
                 if let snap {
                     let synced = snap.lyrics.first?.time != nil
                     let sources = snap.availableSources.map(\.rawValue).joined(separator: ",")
@@ -388,6 +392,10 @@ private struct GlyphProbe: NSViewRepresentable {
             if event.keyCode == 49 { scene.player.toggle(); return true }
             if event.keyCode == 123 { scene.player.previousTrack(); return true }
             if event.keyCode == 124 { scene.player.nextTrack(); return true }
+            if event.keyCode == 48 && scene.player.activeSessions.count > 1 {
+                scene.cycleSource(forward: !event.modifierFlags.contains(.shift))
+                return true
+            }
             if event.modifierFlags.contains(.command) && event.charactersIgnoringModifiers == "l" {
                 scene.player.lyrics.toggle()
                 if scene.expansion < 0.5 { settle(2) }
@@ -591,16 +599,17 @@ private struct GlyphProbe: NSViewRepresentable {
         await waitForRest()
         precondition(panel.isVisible && motion.value == 1, "reversal: \(motion) visible \(panel.isVisible)")
 
-        // 6. Verify player scrubbing, queue advancement, expansion, and outside dismissal.
+        // 6. Verify player scrubbing, expansion, and outside dismissal.
         let player = scene.player
-        if !player.playing { player.toggle() }
+        player.configureCheckTrack(duration: 120)
+        player.playing = true
         player.scrubbing = true
-        player.seek(to: player.duration / 2)
+        player.seek(to: 60)
         player.tick(player.lastTick.addingTimeInterval(2))
-        precondition(player.elapsed == player.duration / 2)
+        precondition(player.elapsed == 60)
         player.scrubbing = false
-        player.tick(player.lastTick.addingTimeInterval(player.duration - player.elapsed + 1))
-        precondition(player.index == 1 && abs(player.elapsed - 1) < 0.01)
+        player.tick(player.lastTick.addingTimeInterval(15))
+        precondition(abs(player.elapsed - 75) < 0.01)
 
         scene.expand()
         await waitForRest()

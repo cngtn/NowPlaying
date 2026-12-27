@@ -388,6 +388,251 @@ private struct LiquidGlassTabBar: View {
     }
 }
 
+// Animatable slot that morphs smoothly between a dainty page-control dot (progress = 0)
+// and a concentric source label pill [ ♪ Music • ] (progress = 1) with zero mid-letter clipping.
+private struct MorphingSourceSlot: View, @MainActor Animatable {
+    let session: MediaSessionSummary
+    let isActive: Bool
+    let isHovered: Bool
+    let expandedWidth: CGFloat
+    var progress: CGFloat
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    private static let collapsedWidth: CGFloat = 12
+    private static let slotHeight: CGFloat = 15
+
+    var body: some View {
+        let p = max(0, min(1, progress))
+        let width = Self.collapsedWidth + (expandedWidth - Self.collapsedWidth) * p
+        // Dissolve label out before capsule narrows so text is never clipped mid-character.
+        let labelOpacity = max(0, min(1, (p - 0.30) / 0.60))
+        let labelScale = 0.82 + 0.18 * p
+        let labelBlur = (1 - p) * 2.4
+        let dotOpacity = max(0, min(1, (0.42 - p) / 0.42))
+        let dotScale = isHovered && !isActive ? 1.38 : (0.55 + 0.45 * (1 - p))
+
+        let dotColor: Color = {
+            if isActive { return .white }
+            if isHovered { return .white.opacity(0.95) }
+            return session.isPlaying ? Color(red: 0.52, green: 0.94, blue: 0.67).opacity(0.82) : .white.opacity(0.42)
+        }()
+
+        ZStack {
+            // Concentric active inner highlight while expanded
+            if p > 0.01 {
+                Capsule()
+                    .fill(.white.opacity(0.15 * p))
+                    .overlay {
+                        Capsule()
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: [.white.opacity(0.28 * p), .white.opacity(0.06 * p)],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                ),
+                                lineWidth: 0.5
+                            )
+                    }
+            }
+
+            // Collapsed dot state
+            if dotOpacity > 0.01 {
+                Circle()
+                    .fill(dotColor)
+                    .frame(width: isActive ? 5.2 : 4.4, height: isActive ? 5.2 : 4.4)
+                    .shadow(
+                        color: isActive
+                            ? .white.opacity(0.55 * dotOpacity)
+                            : (session.isPlaying ? Color.green.opacity(0.45 * dotOpacity) : .clear),
+                        radius: isActive ? 3.5 : 2.5
+                    )
+                    .scaleEffect(dotScale)
+                    .opacity(dotOpacity)
+            }
+
+            // Expanded source label state (optically centered icon, text, and playing dot)
+            if labelOpacity > 0.01 {
+                HStack(alignment: .center, spacing: 3.5) {
+                    Image(systemName: session.source.symbolName)
+                        .font(.system(size: 8.2, weight: .semibold))
+                        .frame(width: 9, height: 10)
+                        .offset(y: -0.3)
+                    Text(session.source.shortName)
+                        .font(.system(size: 9.8, weight: .semibold))
+                        .lineLimit(1)
+                        .offset(y: -0.3)
+                    if session.isPlaying {
+                        Circle()
+                            .fill(Color(red: 0.30, green: 0.88, blue: 0.50))
+                            .frame(width: 3.8, height: 3.8)
+                            .shadow(color: .green.opacity(0.65), radius: 2.5)
+                    }
+                }
+                .foregroundStyle(.white.opacity(0.96))
+                .fixedSize()
+                .scaleEffect(labelScale)
+                .blur(radius: labelBlur)
+                .opacity(labelOpacity)
+            }
+        }
+        .frame(width: width, height: Self.slotHeight)
+        .clipped()
+        .contentShape(Capsule())
+    }
+}
+
+// Option 3: Delicate concentric Liquid Glass page-control pill [ • • ] anchored at bottom center.
+// Softly dimmed when idle, brightens on hover or switch, morphs smoothly to [ ♪ Source ] for ~1.7s,
+// and stays completely hidden whenever fewer than 2 media sources are active.
+struct FloatingSourcePageControl: View {
+    let scene: NowPlayingScene
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hoveredSource: MediaSource?
+    @State private var isHoveringPill = false
+    @State private var showActiveLabel = false
+    @State private var collapseTask: Task<Void, Never>?
+
+    private static let labelFont = NSFont.systemFont(ofSize: 9.8, weight: .semibold)
+
+    private func expandedWidth(for session: MediaSessionSummary) -> CGFloat {
+        let textW = (session.source.shortName as NSString).size(withAttributes: [.font: Self.labelFont]).width
+        // Symmetric 6pt left + 6pt right padding + 9pt icon + 3.5pt spacing + optional 7.3pt dot
+        let dotExtra: CGFloat = session.isPlaying ? 7.3 : 0
+        return ceil(12 + 9 + 3.5 + textW + dotExtra)
+    }
+
+    var body: some View {
+        let sessions = scene.player.activeSessions
+        let activeSource = scene.player.source
+        let pillOpacity: Double = (isHoveringPill || showActiveLabel) ? 1.0 : 0.45
+
+        if sessions.count > 1 {
+            HStack(spacing: 3) {
+                ForEach(sessions) { session in
+                    let isActive = session.source == activeSource
+                    let isHovered = hoveredSource == session.source
+                    let targetProgress: CGFloat = (isActive && showActiveLabel) ? 1.0 : 0.0
+
+                    Button {
+                        if isActive {
+                            revealLabelTemporarily()
+                        } else {
+                            if reduceMotion {
+                                scene.selectSource(session.source)
+                            } else {
+                                withAnimation(.spring(response: 0.44, dampingFraction: 0.84)) {
+                                    scene.selectSource(session.source)
+                                }
+                            }
+                            revealLabelTemporarily()
+                        }
+                    } label: {
+                        MorphingSourceSlot(
+                            session: session,
+                            isActive: isActive,
+                            isHovered: isHovered,
+                            expandedWidth: expandedWidth(for: session),
+                            progress: targetProgress
+                        )
+                        .animation(
+                            reduceMotion
+                                ? nil
+                                : (targetProgress > 0.5
+                                    ? .spring(response: 0.42, dampingFraction: 0.82)
+                                    : .spring(response: 0.58, dampingFraction: 0.90)),
+                            value: targetProgress
+                        )
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isHovered)
+                    }
+                    .buttonStyle(.plain)
+                    .onHover { hovering in
+                        if hovering {
+                            hoveredSource = session.source
+                        } else if hoveredSource == session.source {
+                            hoveredSource = nil
+                        }
+                    }
+                    .help("\(session.source.rawValue) · \(session.title)\(session.artist.isEmpty ? "" : " — \(session.artist)")")
+                    .accessibilityLabel("\(session.source.rawValue): \(session.title)")
+                    .accessibilityAddTraits(isActive ? [.isButton, .isSelected] : .isButton)
+                }
+            }
+            // Uniform 2.5pt padding on all sides guarantees mathematically concentric inner & outer capsules.
+            .padding(2.5)
+            .glassEffect(
+                .regular
+                    .tint(.black.opacity(0.22))
+                    .interactive(),
+                in: .capsule
+            )
+            .overlay {
+                Capsule()
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [.white.opacity(0.20), .white.opacity(0.05)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 0.5
+                    )
+                    .allowsHitTesting(false)
+            }
+            .shadow(color: .black.opacity(0.24), radius: 6, y: 1.5)
+            .opacity(pillOpacity)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: pillOpacity)
+            .onHover { hovering in
+                isHoveringPill = hovering
+                if hovering {
+                    collapseTask?.cancel()
+                } else if showActiveLabel {
+                    scheduleCollapse(after: 0.85)
+                }
+            }
+            .onChange(of: activeSource) { oldSrc, newSrc in
+                guard oldSrc != .none, newSrc != .none, oldSrc != newSrc else { return }
+                revealLabelTemporarily()
+            }
+            .onDisappear {
+                collapseTask?.cancel()
+                collapseTask = nil
+                showActiveLabel = false
+            }
+            .transition(.opacity.combined(with: .scale(scale: 0.86)))
+        }
+    }
+
+    private func revealLabelTemporarily() {
+        collapseTask?.cancel()
+        if reduceMotion {
+            showActiveLabel = true
+        } else {
+            withAnimation(.spring(response: 0.40, dampingFraction: 0.82)) {
+                showActiveLabel = true
+            }
+        }
+        scheduleCollapse(after: 1.7)
+    }
+
+    private func scheduleCollapse(after seconds: Double) {
+        collapseTask?.cancel()
+        collapseTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled, !isHoveringPill else { return }
+            if reduceMotion {
+                showActiveLabel = false
+            } else {
+                withAnimation(.spring(response: 0.56, dampingFraction: 0.90)) {
+                    showActiveLabel = false
+                }
+            }
+        }
+    }
+}
+
 struct NowPlaying: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @GestureState private var dragging = false
@@ -546,7 +791,7 @@ struct NowPlaying: View {
                 AppleMusicLyricsView(scene: scene)
                     .zIndex(0)
                     .transition(.opacity)
-            } else if player.isLiveActive {
+            } else {
                 let entries = player.displayedQueue
                 if entries.isEmpty {
                     Text("No upcoming tracks")
@@ -570,7 +815,6 @@ struct NowPlaying: View {
                                     } label: {
                                         HStack(spacing: 12) {
                                             Cover(
-                                                index: abs(entry.id.hashValue) % 3,
                                                 size: 40,
                                                 artwork: player.artwork(for: entry.id) ?? (isCurrent ? player.currentArtwork : nil)
                                             )
@@ -594,27 +838,6 @@ struct NowPlaying: View {
                     }
                     .padding(.horizontal, 20)
                 }
-            } else {
-                VStack(spacing: 12) {
-                    ForEach(player.songs.indices, id: \.self) { i in
-                        Button {
-                            player.select(i)
-                        } label: {
-                            HStack(spacing: 12) {
-                                Cover(index: i, size: 40)
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(player.songs[i].title).fontWeight(.medium)
-                                    Text(player.songs[i].artist).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                if i == player.index { Image(systemName: "waveform") }
-                                Text(clockText(player.songs[i].duration)).foregroundStyle(.secondary)
-                            }
-                            .contentShape(Rectangle())
-                        }
-                    }
-                }
-                .padding(.horizontal, 20)
             }
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: player.lyrics)
@@ -622,6 +845,7 @@ struct NowPlaying: View {
     }
 
     var body: some View {
+        let compactMultiSource = scene.player.activeSessions.count > 1 && scene.expansion < 0.5
         VStack(spacing: 0) {
             Button(action: scene.expand) {
                 TrackMetadata(song: scene.player.song)
@@ -631,9 +855,10 @@ struct NowPlaying: View {
             .help("Queue & lyrics")
             .frame(width: PlayerLayout.width, height: 77)
             .offset(x: 9, y: 3.5)
-            scrubber.offset(x: 0.5)
+            .zIndex(2)
+            scrubber.offset(x: 0.5, y: compactMultiSource ? -1.5 : 0)
                 .zIndex(2)
-            controls.offset(y: 2)
+            controls.offset(y: compactMultiSource ? -3.5 : 2)
                 .zIndex(2)
             Color.clear.frame(height: PlayerLayout.compactHeight - 155)
             expandedDetails

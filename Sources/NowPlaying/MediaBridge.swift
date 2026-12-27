@@ -37,6 +37,22 @@ enum MediaSource: String, Sendable, Equatable, Hashable, CaseIterable {
         case .none: "speaker.slash"
         }
     }
+
+    var shortName: String {
+        switch self {
+        case .chromeCanary: "Canary"
+        default: rawValue
+        }
+    }
+}
+
+struct MediaSessionSummary: Identifiable, Sendable, Equatable {
+    var id: MediaSource { source }
+    let source: MediaSource
+    let trackID: String
+    let title: String
+    let artist: String
+    let isPlaying: Bool
 }
 
 struct LyricWord: Identifiable, Sendable, Equatable {
@@ -93,8 +109,47 @@ struct MediaSnapshot: Sendable {
     let artworkData: Data?
     let queue: [LiveQueueEntry]
     let availableSources: [MediaSource]
+    let sessions: [MediaSessionSummary]
     let browserJSNeeded: String?
     let capturedAt: Date
+
+    init(
+        source: MediaSource,
+        trackID: String,
+        title: String,
+        artist: String,
+        album: String,
+        duration: Double,
+        elapsed: Double,
+        isPlaying: Bool,
+        isPlayingKnown: Bool,
+        isFavorited: Bool,
+        lyrics: [LyricLine],
+        artworkData: Data?,
+        queue: [LiveQueueEntry],
+        availableSources: [MediaSource],
+        sessions: [MediaSessionSummary] = [],
+        browserJSNeeded: String?,
+        capturedAt: Date
+    ) {
+        self.source = source
+        self.trackID = trackID
+        self.title = title
+        self.artist = artist
+        self.album = album
+        self.duration = duration
+        self.elapsed = elapsed
+        self.isPlaying = isPlaying
+        self.isPlayingKnown = isPlayingKnown
+        self.isFavorited = isFavorited
+        self.lyrics = lyrics
+        self.artworkData = artworkData
+        self.queue = queue
+        self.availableSources = availableSources
+        self.sessions = sessions
+        self.browserJSNeeded = browserJSNeeded
+        self.capturedAt = capturedAt
+    }
 }
 
 enum MediaCommand: Sendable {
@@ -155,15 +210,20 @@ final class MediaBridge: @unchecked Sendable {
     ]
 
     private let queue = DispatchQueue(label: "com.cngtnn.nowplaying.mediaBridge", qos: .userInitiated)
+    private let enrichmentQueue = DispatchQueue(label: "com.cngtnn.nowplaying.enrichment", qos: .utility, attributes: .concurrent)
     private var artworkCache: [String: Data] = [:]
     private var artworkAttempts: [String: Int] = [:]
+    private var artworkInFlight: Set<String> = []
     private var lyricsCache: [String: [LyricLine]] = [:]
     private var lyricsAttempted: Set<String> = []
+    private var lyricsInFlight: Set<String> = []
     private var cachedQueueKey = ""
     private var cachedQueue: [LiveQueueEntry] = []
     private var browserJSDisabled: Set<MediaSource> = []
     private var activeBrowserTabs: [MediaSource: BrowserTabRef] = [:]
     private var didPromptAccessibility = false
+    var onEnrichmentReady: (@Sendable () -> Void)?
+    private(set) var automationDenied = false
     private(set) var lastError: String?
 
     func fetchSnapshot(
@@ -190,11 +250,14 @@ final class MediaBridge: @unchecked Sendable {
             queue.async {
                 self.artworkCache.removeAll()
                 self.artworkAttempts.removeAll()
+                self.artworkInFlight.removeAll()
                 self.lyricsCache.removeAll()
                 self.lyricsAttempted.removeAll()
+                self.lyricsInFlight.removeAll()
                 self.cachedQueueKey = ""
                 self.cachedQueue.removeAll()
                 self.browserJSDisabled.removeAll()
+                self.automationDenied = false
                 continuation.resume()
             }
         }
@@ -267,6 +330,16 @@ final class MediaBridge: @unchecked Sendable {
             chosen = candidates[0]
         }
 
+        let sessions = candidates.map {
+            MediaSessionSummary(
+                source: $0.source,
+                trackID: $0.trackID,
+                title: $0.title,
+                artist: $0.artist,
+                isPlaying: $0.isPlaying
+            )
+        }
+
         return MediaSnapshot(
             source: chosen.source,
             trackID: chosen.trackID,
@@ -282,6 +355,7 @@ final class MediaBridge: @unchecked Sendable {
             artworkData: chosen.artworkData,
             queue: chosen.queue,
             availableSources: sources,
+            sessions: sessions,
             browserJSNeeded: chosen.browserJSNeeded,
             capturedAt: chosen.capturedAt
         )
@@ -292,6 +366,8 @@ final class MediaBridge: @unchecked Sendable {
         var error: NSDictionary?
         let result = script.executeAndReturnError(&error)
         if let error {
+            let num = error[NSAppleScript.errorNumber] as? Int ?? 0
+            if num == -1743 { automationDenied = true }
             lastError = "\(error)"
             return nil
         }
@@ -303,6 +379,8 @@ final class MediaBridge: @unchecked Sendable {
         var error: NSDictionary?
         let result = script.executeAndReturnError(&error)
         if let error {
+            let num = error[NSAppleScript.errorNumber] as? Int ?? 0
+            if num == -1743 { automationDenied = true }
             let msg = (error[NSAppleScript.errorMessage] as? String) ?? "\(error)"
             lastError = msg
             return (nil, msg)
@@ -351,9 +429,9 @@ final class MediaBridge: @unchecked Sendable {
         let isFavorited = parts[7].lowercased() == "true"
         let isPlaying = stateStr == "playing"
 
-        ensureArtwork(trackID: trackID, title: title, artist: artist, album: album, config: config) {
+        ensureArtwork(trackID: trackID, title: title, artist: artist, album: album, config: config, localPrimary: {
             fetchMusicArtworkSync()
-        }
+        })
         ensureLyrics(trackID: trackID, title: title, artist: artist, album: album, duration: duration, config: config) {
             fetchMusicLyricsSync()
         }
@@ -497,9 +575,15 @@ final class MediaBridge: @unchecked Sendable {
         let artworkURLString = parts[7]
         let isPlaying = stateStr == "playing"
 
-        ensureArtwork(trackID: trackID, title: title, artist: artist, album: album, config: config) {
-            fetchURLDataSync(artworkURLString)
-        }
+        ensureArtwork(
+            trackID: trackID,
+            title: title,
+            artist: artist,
+            album: album,
+            config: config,
+            localPrimary: { nil },
+            remotePrimary: { [weak self] in self?.fetchURLDataSync(artworkURLString) }
+        )
         ensureLyrics(trackID: trackID, title: title, artist: artist, album: album, duration: duration, config: config) {
             []
         }
@@ -556,7 +640,7 @@ final class MediaBridge: @unchecked Sendable {
         let duration = max(1, Double(parts[3].replacingOccurrences(of: ",", with: ".")) ?? 1)
         let elapsed = max(0, min(duration, Double(parts[4].replacingOccurrences(of: ",", with: ".")) ?? 0))
         let trackID = "tv:\(title)|\(artist)"
-        ensureArtwork(trackID: trackID, title: title, artist: artist, album: "", config: config) { nil }
+        ensureArtwork(trackID: trackID, title: title, artist: artist, album: "", config: config, localPrimary: { nil })
         return MediaSnapshot(
             source: .tv,
             trackID: trackID,
@@ -593,7 +677,7 @@ final class MediaBridge: @unchecked Sendable {
         let duration = max(1, Double(parts[2].replacingOccurrences(of: ",", with: ".")) ?? 1)
         let elapsed = max(0, min(duration, Double(parts[3].replacingOccurrences(of: ",", with: ".")) ?? 0))
         let trackID = "vlc:\(rawName)"
-        ensureArtwork(trackID: trackID, title: title, artist: artist, album: "", config: config) { nil }
+        ensureArtwork(trackID: trackID, title: title, artist: artist, album: "", config: config, localPrimary: { nil })
         ensureLyrics(trackID: trackID, title: title, artist: artist, album: "", duration: duration, config: config) { [] }
         return MediaSnapshot(
             source: .vlc,
@@ -835,15 +919,24 @@ final class MediaBridge: @unchecked Sendable {
         let domElapsed = dom?["currentTime"] as? Double ?? 0
         let isPlaying = (dom?["playing"] as? Bool) ?? true
 
-        ensureArtwork(trackID: trackID, title: title, artist: artist, album: domAlbum, config: config) {
-            if !domArtwork.isEmpty, let data = fetchURLDataSync(domArtwork), NSImage(data: data) != nil {
-                return data
+        ensureArtwork(
+            trackID: trackID,
+            title: title,
+            artist: artist,
+            album: domAlbum,
+            config: config,
+            localPrimary: { nil },
+            remotePrimary: { [weak self] in
+                guard let self else { return nil }
+                if !domArtwork.isEmpty, let data = self.fetchURLDataSync(domArtwork), NSImage(data: data) != nil {
+                    return data
+                }
+                if let ytID, let data = self.fetchYouTubeThumbnailSync(videoID: ytID) {
+                    return data
+                }
+                return nil
             }
-            if let ytID, let data = fetchYouTubeThumbnailSync(videoID: ytID) {
-                return data
-            }
-            return nil
-        }
+        )
 
         let estimatedDuration = domDuration > 1 ? domDuration : 240.0
         ensureLyrics(trackID: trackID, title: title, artist: artist, album: domAlbum, duration: estimatedDuration, config: config) {
@@ -1034,7 +1127,7 @@ final class MediaBridge: @unchecked Sendable {
         return (title: cleaned.isEmpty ? "Now Playing" : cleaned, artist: fallbackArtist)
     }
 
-    // MARK: - Shared Artwork & Lyrics Caching
+    // MARK: - Shared Non-Blocking Artwork & Lyrics Caching
 
     private func ensureArtwork(
         trackID: String,
@@ -1042,16 +1135,38 @@ final class MediaBridge: @unchecked Sendable {
         artist: String,
         album: String,
         config: MediaBridgeConfig,
-        primary: () -> Data?
+        localPrimary: () -> Data?,
+        remotePrimary: (@Sendable () -> Data?)? = nil
     ) {
-        guard artworkCache[trackID] == nil, (artworkAttempts[trackID] ?? 0) < 3 else { return }
+        guard artworkCache[trackID] == nil,
+              !artworkInFlight.contains(trackID),
+              (artworkAttempts[trackID] ?? 0) < 3 else { return }
         artworkAttempts[trackID, default: 0] += 1
-        let primaryData = primary()
-        let catalogData = primaryData == nil && config.fetchCatalogArtwork
-            ? fetchCatalogArtworkSync(title: title, artist: artist, album: album)
-            : nil
-        if let data = primaryData ?? catalogData {
-            storeArtwork(data, for: trackID)
+
+        // Fast local Apple Event artwork (e.g. embedded Music.app artwork) runs synchronously.
+        if let local = localPrimary() {
+            storeArtwork(local, for: trackID)
+            return
+        }
+
+        // All remote HTTP artwork downloads run off the serial bridge queue so UI polls stay <0.3s.
+        guard remotePrimary != nil || config.fetchCatalogArtwork else { return }
+        artworkInFlight.insert(trackID)
+        let fetchCatalog = config.fetchCatalogArtwork
+        enrichmentQueue.async { [weak self] in
+            guard let self else { return }
+            let remote = remotePrimary?()
+            let catalog = (remote == nil && fetchCatalog)
+                ? self.fetchCatalogArtworkSync(title: title, artist: artist, album: album)
+                : nil
+            let finalData = remote ?? catalog
+            self.queue.async {
+                self.artworkInFlight.remove(trackID)
+                if let finalData {
+                    self.storeArtwork(finalData, for: trackID)
+                    self.onEnrichmentReady?()
+                }
+            }
         }
     }
 
@@ -1064,20 +1179,40 @@ final class MediaBridge: @unchecked Sendable {
         config: MediaBridgeConfig,
         embedded: () -> [LyricLine]
     ) {
-        guard !lyricsAttempted.contains(trackID) else { return }
-        lyricsAttempted.insert(trackID)
+        guard !lyricsAttempted.contains(trackID), !lyricsInFlight.contains(trackID) else { return }
+
+        // Always prioritize native Apple Music embedded lyrics first.
         let local = embedded()
         if !local.isEmpty {
+            lyricsAttempted.insert(trackID)
             lyricsCache[trackID] = local
-        } else if config.fetchOnlineLyrics {
-            lyricsCache[trackID] = fetchLRCLibLyricsSync(
+            return
+        }
+
+        guard config.fetchOnlineLyrics else {
+            lyricsAttempted.insert(trackID)
+            lyricsCache[trackID] = []
+            return
+        }
+
+        // Run multi-provider online lyrics lookup asynchronously so track metadata never stalls!
+        lyricsInFlight.insert(trackID)
+        enrichmentQueue.async { [weak self] in
+            guard let self else { return }
+            let fetched = self.fetchLRCLibLyricsSync(
                 title: title,
                 artist: artist,
                 album: album,
                 duration: duration
             )
-        } else {
-            lyricsCache[trackID] = []
+            self.queue.async {
+                self.lyricsInFlight.remove(trackID)
+                self.lyricsAttempted.insert(trackID)
+                self.lyricsCache[trackID] = fetched
+                if !fetched.isEmpty {
+                    self.onEnrichmentReady?()
+                }
+            }
         }
     }
 
@@ -1605,17 +1740,18 @@ final class MediaBridge: @unchecked Sendable {
             for idx in timedEntries.indices {
                 let entry = timedEntries[idx]
                 if entry.isBreak {
-                    // Use break timestamp to cap the previous lyric line's endTime.
-                    if let last = result.popLast(), last.endTime == nil {
-                        result.append(
-                            LyricLine(
-                                id: last.id,
-                                time: last.time,
-                                text: last.text,
-                                endTime: max(last.time ?? entry.time, entry.time),
-                                words: last.words,
-                                isInstrumental: last.isInstrumental
-                            )
+                    // Cap the previous lyric line's endTime in-place (never pop/drop the line!).
+                    if !result.isEmpty {
+                        let last = result[result.count - 1]
+                        let baseTime = last.time ?? entry.time
+                        let cappedEnd = max(baseTime + 0.3, min(last.endTime ?? entry.time, entry.time))
+                        result[result.count - 1] = LyricLine(
+                            id: last.id,
+                            time: last.time,
+                            text: last.text,
+                            endTime: cappedEnd,
+                            words: last.words,
+                            isInstrumental: last.isInstrumental
                         )
                     }
                     continue
@@ -1654,7 +1790,7 @@ final class MediaBridge: @unchecked Sendable {
         }
         let box = DataBox()
         let sem = DispatchSemaphore(value: 0)
-        var req = URLRequest(url: url, timeoutInterval: 3.5)
+        var req = URLRequest(url: url, timeoutInterval: 2.5)
         req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) NowPlaying/1.0", forHTTPHeaderField: "User-Agent")
         if let referer {
             req.setValue(referer, forHTTPHeaderField: "Referer")
@@ -1665,7 +1801,7 @@ final class MediaBridge: @unchecked Sendable {
             }
             sem.signal()
         }.resume()
-        _ = sem.wait(timeout: .now() + 4.0)
+        _ = sem.wait(timeout: .now() + 2.8)
         return box.data
     }
 

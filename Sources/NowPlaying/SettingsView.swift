@@ -529,12 +529,12 @@ private struct SettingsRootView: View {
                     isOn: $settings.enableKeyboardShortcuts
                 )
                 GlassDivider(inset: 14)
-                HStack(spacing: 12) {
+                HStack(spacing: 10) {
                     KeycapBadge(key: "Space", label: "Play")
                     KeycapBadge(key: "← / →", label: "Track")
+                    KeycapBadge(key: "Tab", label: "Source")
                     KeycapBadge(key: "⌘L", label: "Lyrics")
                     KeycapBadge(key: "⌘,", label: "Settings")
-                    KeycapBadge(key: "Esc", label: "Close")
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
@@ -572,7 +572,7 @@ private struct SettingsRootView: View {
 
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("NowPlaying 1.0")
+                        Text("NowPlaying \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.1.0")")
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(.white.opacity(0.88))
                         Text("Liquid Glass Menu Bar · Powered by Portal")
@@ -607,7 +607,6 @@ private struct SettingsRootView: View {
             GlassSettingsSection("Live Status") {
                 HStack(spacing: 12) {
                     Cover(
-                        index: player.index,
                         size: 46,
                         artwork: player.displayedArtwork
                     )
@@ -642,6 +641,46 @@ private struct SettingsRootView: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 12)
+
+                if player.activeSessions.count > 1 {
+                    GlassDivider(inset: 14)
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("Active Media Sessions")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.55))
+                            Spacer()
+                            if scene.settings.preferredSource != nil {
+                                Button("Auto") {
+                                    scene.settings.preferredSource = nil
+                                    player.refreshLiveNow()
+                                }
+                                .buttonStyle(.plain)
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.65))
+                            }
+                        }
+                        ScrollView(.horizontal) {
+                            HStack(spacing: 8) {
+                                ForEach(player.activeSessions) { session in
+                                    let isSelected = session.source == player.source
+                                    GlassActionPill(
+                                        title: session.source.rawValue,
+                                        icon: session.source.symbolName,
+                                        tint: isSelected ? .white.opacity(0.24) : .white.opacity(0.08),
+                                        foreground: .white.opacity(isSelected ? 1.0 : 0.72)
+                                    ) {
+                                        scene.selectSource(session.source)
+                                    }
+                                    .help("\(session.title)\(session.artist.isEmpty ? "" : " — \(session.artist)")")
+                                }
+                            }
+                        }
+                        .scrollIndicators(.never)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                }
             }
 
             GlassSettingsSection(
@@ -678,14 +717,6 @@ private struct SettingsRootView: View {
                     icon: "play.rectangle",
                     iconTint: .orange,
                     isOn: $settings.syncOtherPlayers
-                )
-                GlassDivider(inset: 51)
-                GlassToggleRow(
-                    title: "Portal Demo Mode",
-                    subtitle: "Preview built-in tracks with synced lyrics",
-                    icon: "sparkles",
-                    iconTint: .yellow,
-                    isOn: $player.forceDemoMode
                 )
             }
 
@@ -855,8 +886,8 @@ private struct SettingsRootView: View {
     }
 
     private var statusSubtitle: String {
-        if scene.player.forceDemoMode {
-            return "Portal Demo Mode"
+        if scene.player.automationDenied {
+            return "Automation permission needed in System Settings"
         }
         if scene.player.isLiveActive {
             let state = scene.player.playing ? "Playing" : "Paused"
