@@ -93,11 +93,13 @@ private struct GlyphProbe: NSViewRepresentable {
     lazy var settingsWindow = SettingsWindowController(scene: scene)
     var panel: NSPanel { presentation.window }
     lazy var highlight = StatusItemSelection(item: item)
+    let pillBackdrop = StatusPillBackdrop()
     var clock: Timer?
     var motion = Motion()
     // Outside dismissal scales the current layout, including an expanded queue/lyrics pane.
     var returningExpansion: Double?
     var handoff = Handoff()
+    var presentedScreen: NSScreen?
     var anchor = CGRect.zero
     var area = CGRect.zero
     var source: CGPoint { CGPoint(x: anchor.midX, y: anchor.midY) }
@@ -118,7 +120,7 @@ private struct GlyphProbe: NSViewRepresentable {
         // Keep the shadow behind the menu bar so adjacent items still receive clicks.
         panel.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue - 1)
         panel.collectionBehavior.insert(.canJoinAllSpaces)
-        panel.appearance = NSAppearance(named: .darkAqua)
+        applyAppearance()
 
         scene.expand = { [weak self] in
             guard let self else { return }
@@ -149,7 +151,11 @@ private struct GlyphProbe: NSViewRepresentable {
             self?.scene.player.refreshLiveNow()
         }
         scene.settings.onAppearanceChange = { [weak self] in
-            self?.refreshIcon()
+            guard let self else { return }
+            applyAppearance()
+            refreshIcon()
+            applyButtonFrame(buttonFrame)
+            syncHighlightVisuals(progress: scene.reveal)
         }
         if !checking {
             scene.player.lyrics = scene.settings.defaultTab == .lyrics
@@ -181,7 +187,6 @@ private struct GlyphProbe: NSViewRepresentable {
             frame.isTemplate = true
             return frame
         }
-        item.button?.image = icon
 
         // Expanded interface sessions force a binary highlight. Own activation
         // so partial pulls and reversals never compete with the system capsule.
@@ -199,7 +204,7 @@ private struct GlyphProbe: NSViewRepresentable {
             updateAnchor()
             if panel.isVisible { render() }
         }
-        applyGlyph()
+        highlight.sync()
 
         local = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .scrollWheel, .leftMouseDown, .rightMouseDown]) {
             [weak self] event in self?.handle(event) == true ? nil : event
@@ -218,6 +223,24 @@ private struct GlyphProbe: NSViewRepresentable {
             self,
             selector: #selector(reposition),
             name: NSApplication.didChangeScreenParametersNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(systemColorsDidChange),
+            name: NSColor.systemColorsDidChangeNotification,
+            object: nil
+        )
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self,
+            selector: #selector(activeSpaceDidChange),
+            name: NSWorkspace.activeSpaceDidChangeNotification,
+            object: nil
+        )
+        DistributedNotificationCenter.default().addObserver(
+            self,
+            selector: #selector(systemThemeDidChange),
+            name: Notification.Name("AppleInterfaceThemeChangedNotification"),
             object: nil
         )
         if checking {
@@ -241,8 +264,84 @@ private struct GlyphProbe: NSViewRepresentable {
         highlight.sync()
         let now = Date()
         scene.player.tick(now)
-        if buttonFrame == -1 && lastArtworkRevision != scene.player.artworkRevision {
+        if lastArtworkRevision != scene.player.artworkRevision {
             refreshIcon()
+            if panel.isVisible { syncHighlightVisuals(progress: scene.reveal) }
+        }
+    }
+
+    func applyAppearance() {
+        let appearance = scene.settings.panelAppearance
+        panel.appearance = appearance.nsAppearance
+        settingsWindow.applyAppearance(appearance)
+    }
+
+    @objc func systemColorsDidChange() {
+        syncHighlightVisuals(progress: scene.reveal)
+    }
+
+    @objc func activeSpaceDidChange() {
+        syncHighlightVisuals(progress: scene.reveal)
+    }
+
+    @objc func systemThemeDidChange() {
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(80))
+            guard let self else { return }
+            applyAppearance()
+            updateAnchor()
+            refreshIcon()
+            syncHighlightVisuals(progress: scene.reveal)
+        }
+    }
+
+    var isMultiDisplaySeparateSpaces: Bool {
+        NSScreen.screensHaveSeparateSpaces && NSScreen.screens.count > 1
+    }
+
+    var usesCustomPillOverlay: Bool {
+        switch scene.settings.menuBarPillStyle {
+        case .frosted:
+            // Replace Portal 7.3.0's opaque gray multi-display capsule with a live frosted
+            // NSVisualEffectView pill while chevron.up is active; keep native 15% pill on 1 display
+            // and during fade-in/out when chevron == 0 to prevent double-artwork ghosting.
+            return isMultiDisplaySeparateSpaces && buttonFrame > 0
+        case .accent, .artwork:
+            return true
+        case .glass:
+            return false
+        }
+    }
+
+    var pillIsVisible: Bool { usesCustomPillOverlay ? pillBackdrop.isVisible : highlight.isVisible }
+    var pillOpacity: CGFloat { usesCustomPillOverlay ? pillBackdrop.opacity : highlight.opacity }
+
+    func syncHighlightVisuals(progress: Double) {
+        if usesCustomPillOverlay {
+            // Turn off Portal's opaque gray selection window so NSVisualEffectView blurs the
+            // real live wallpaper behind the menu bar instead of Portal's flat gray capsule.
+            highlight.progress = 0
+            pillBackdrop.update(
+                button: item.button,
+                style: scene.settings.menuBarPillStyle,
+                progress: progress,
+                artworkPalette: scene.player.currentPalette,
+                isLiveActive: scene.player.isLiveActive
+            )
+        } else {
+            pillBackdrop.hide()
+            highlight.progress = progress
+        }
+    }
+
+    func applyButtonFrame(_ frameIndex: Int) {
+        if scene.settings.menuBarPillStyle == .glass {
+            highlight.setIndicatorImage(nil)
+            let image = frameIndex < 0 ? icon : chevrons[frameIndex]
+            highlight.setImage(image, contentOnly: frameIndex < 0)
+        } else {
+            highlight.setImage(icon, contentOnly: true)
+            highlight.setIndicatorImage(frameIndex <= 0 ? nil : chevrons[frameIndex])
         }
     }
 
@@ -250,11 +349,14 @@ private struct GlyphProbe: NSViewRepresentable {
         lastArtworkRevision = scene.player.artworkRevision
         let view = SharedCoverGlyph(scene: scene, handoff: Handoff(), inline: true)
             .frame(width: 20, height: 19)
+            .environment(\.colorScheme, scene.menuBarDark ? .dark : .light)
         let renderer = ImageRenderer(content: view)
         renderer.scale = item.button?.window?.backingScaleFactor ?? 1
         icon = renderer.nsImage!
         icon.isTemplate = !checking && scene.settings.menuBarStyle == .symbol
-        if buttonFrame == -1 { applyGlyph() }
+        if scene.settings.menuBarPillStyle != .glass || buttonFrame < 0 {
+            highlight.setImage(icon, contentOnly: true)
+        }
         let song = scene.player.song
         let sourceTag = scene.player.isLiveActive ? " (\(scene.player.source.rawValue))" : ""
         item.button?.toolTip = "Now Playing\(sourceTag) · \(song.title) — \(song.artist) · Option-click to quit"
@@ -262,14 +364,10 @@ private struct GlyphProbe: NSViewRepresentable {
         item.button?.setAccessibilityLabel("Now Playing · \(song.title)")
     }
 
-    func applyGlyph() {
-        let image = buttonFrame < 0 ? icon : chevrons[buttonFrame]
-        highlight.setImage(image, contentOnly: buttonFrame < 0)
-    }
-
     @objc func togglePanel() {
         if NSEvent.modifierFlags.contains(.option) { NSApp.terminate(nil); return }
-        if presentation.isPresented { dismiss() }
+        highlight.sync()
+        if presentation.isPresented && presentedScreen == item.button?.window?.screen { dismiss() }
         else { present() }
     }
 
@@ -286,11 +384,15 @@ private struct GlyphProbe: NSViewRepresentable {
             height: edge - visible.minY - 12
         )
         let dark = button.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let appearanceChanged = scene.menuBarDark != dark
+        scene.menuBarDark = dark
         let tint = dark ? NSColor.white : NSColor.black
         scene.sourceTint = Color(nsColor: tint.withAlphaComponent(0.92))
+        if appearanceChanged { refreshIcon() }
     }
 
     func present() {
+        presentedScreen = item.button?.window?.screen
         updateAnchor()
         scene.player.startPreview()
         if !panel.isVisible {
@@ -350,7 +452,6 @@ private struct GlyphProbe: NSViewRepresentable {
     func render() {
         let p = min(1, max(0, motion.value))
         scene.reveal = p
-        highlight.progress = p
         scene.expansion = returningExpansion ?? min(1, max(0, motion.value - 1))
         scene.travel = max(1, min(maxHeight, scene.expanded) - scene.compact)
         if motion.tracking {
@@ -359,12 +460,10 @@ private struct GlyphProbe: NSViewRepresentable {
         let frameIndex = handoff.atSource ? -1 : Int((handoff.chevron * 24).rounded())
         if buttonFrame != frameIndex {
             buttonFrame = frameIndex
-            if frameIndex < 0 {
-                refreshIcon()
-            } else {
-                applyGlyph()
-            }
+            applyButtonFrame(frameIndex)
+            if frameIndex < 0 { refreshIcon() }
         }
+        syncHighlightVisuals(progress: p)
         let height = ceil(scene.height)
         let x = min(max(source.x - scene.cardWidth / 2, area.minX), area.maxX - scene.cardWidth)
         let card = CGRect(x: round(x), y: top - height, width: scene.cardWidth, height: height)
@@ -540,9 +639,13 @@ private struct GlyphProbe: NSViewRepresentable {
         precondition(buttonFrame == -1 && scene.glyph.atSource)
         await waitForRest()
         precondition(panel.isVisible && motion.value == 1)
+        if scene.settings.menuBarPillStyle != .glass && NSScreen.screensHaveSeparateSpaces && NSScreen.screens.count > 1 {
+            precondition(item.button?.image === icon, "Inactive menu bars must retain the artwork")
+        }
         precondition(presentation.cardFrame.height == scene.compact)
         precondition(buttonFrame == 24 && chevrons.allSatisfy { $0.size == icon.size })
-        precondition(highlight.isVisible && highlight.opacity == 1)
+        precondition(pillIsVisible && pillOpacity == 1)
+        if usesCustomPillOverlay { precondition(!highlight.isVisible) }
         precondition(highlight.frame == item.button?.window?.frame)
         for column in -2...2 {
             for row in -1...1 {
@@ -564,24 +667,24 @@ private struct GlyphProbe: NSViewRepresentable {
         // 4. Toggle dismiss & reopen, verify highlight opacity tracks pull progress.
         togglePanel()
         await waitForRest()
-        precondition(!panel.isVisible && !highlight.isVisible)
+        precondition(!panel.isVisible && !pillIsVisible && !highlight.isVisible)
         precondition(scene.glyph.atSource && buttonFrame == -1)
 
         togglePanel()
         await waitForRest()
-        precondition(panel.isVisible && highlight.isVisible)
+        precondition(panel.isVisible && pillIsVisible)
         for (i, delta) in [-90.0, 45, -90, 135].enumerated() {
             pull(delta, time: 0.1 * Double(i + 1))
-            precondition(abs(highlight.opacity - scene.reveal) < 0.001)
+            precondition(abs(pillOpacity - scene.reveal) < 0.001)
         }
         release()
         await waitForRest()
-        precondition(highlight.isVisible && highlight.opacity == 1)
+        precondition(pillIsVisible && pillOpacity == 1)
 
         // 5. Verify anchored pull-to-expand, reversal, and outside-click dismissal.
         pull(110, time: 1)
         precondition(panel.frame.maxY == compact.maxY && panel.frame.height > compact.height)
-        precondition(highlight.opacity == 1)
+        precondition(pillOpacity == 1)
         pull(400, time: 1.1)
         release()
         await waitForRest()
@@ -628,7 +731,7 @@ private struct GlyphProbe: NSViewRepresentable {
         )!
         precondition(handle(outside))
         await waitForRest()
-        precondition(!panel.isVisible && !highlight.isVisible && buttonFrame == -1 && !icon.isTemplate)
+        precondition(!panel.isVisible && !pillIsVisible && !highlight.isVisible && buttonFrame == -1 && !icon.isTemplate)
 
         print("Passed interactive selection, Portal shared-element cover flight, Now Playing queue/scrubbing, expansion, reversal, and dismissal checks")
         NSApp.terminate(nil)

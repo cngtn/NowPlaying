@@ -7,30 +7,33 @@ private struct LyricsAmbientGlow: View {
     let palette: ArtworkPalette
     let time: Double
     let reduceMotion: Bool
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
+        let isDark = scheme == .dark
         let t = reduceMotion ? 0 : time
         let dx1 = sin(t * 0.34) * 34
         let dy1 = cos(t * 0.27) * 20
         let dx2 = cos(t * 0.29 + 1.4) * 38
         let dy2 = sin(t * 0.23 + 0.8) * 22
         let breathe = 0.92 + 0.08 * sin(t * 0.65)
+        let strength = isDark ? 1.0 : 0.72
 
         ZStack {
             Ellipse()
-                .fill(palette.primary.opacity(0.28 * breathe))
+                .fill(palette.primary.opacity(0.28 * strength * breathe))
                 .frame(width: 230, height: 150)
                 .offset(x: -56 + dx1, y: -30 + dy1)
                 .blur(radius: 42)
 
             Ellipse()
-                .fill(palette.secondary.opacity(0.24 * breathe))
+                .fill(palette.secondary.opacity(0.24 * strength * breathe))
                 .frame(width: 220, height: 145)
                 .offset(x: 68 + dx2, y: 24 + dy2)
                 .blur(radius: 44)
 
             Circle()
-                .fill(palette.accent.opacity(0.16 * breathe))
+                .fill(palette.accent.opacity(0.16 * strength * breathe))
                 .frame(width: 130, height: 130)
                 .offset(x: -12 - dx2 * 0.5, y: 42 - dy1 * 0.6)
                 .blur(radius: 36)
@@ -46,8 +49,11 @@ private struct InstrumentalDotsView: View {
     let progress: Double
     let time: Double
     let reduceMotion: Bool
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
+        let isDark = scheme == .dark
+        let ink = isDark ? Color.white : Color.black
         let clamped = max(0, min(1, progress))
         let exitFade = clamped > 0.88 ? max(0, 1 - (clamped - 0.88) / 0.12) : 1.0
         let entryFade = clamped < 0.08 ? min(1, clamped / 0.08) : 1.0
@@ -64,9 +70,12 @@ private struct InstrumentalDotsView: View {
                 let opacity = (0.28 + 0.72 * fill) * overall
 
                 Circle()
-                    .fill(.white.opacity(opacity))
+                    .fill(ink.opacity(opacity))
                     .frame(width: 7.5, height: 7.5)
-                    .shadow(color: .white.opacity(0.45 * fill * overall), radius: 5)
+                    .shadow(
+                        color: isDark ? .white.opacity(0.45 * fill * overall) : .black.opacity(0.14 * fill * overall),
+                        radius: 5
+                    )
                     .scaleEffect(scale * (0.65 + 0.35 * exitFade))
                     .offset(y: yBob)
             }
@@ -170,8 +179,10 @@ private struct TimedWordToken: Identifiable {
 
 private struct StaticLyricLineView: View {
     let text: String
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
+        let ink = scheme == .dark ? Color.white : Color.black
         let spaceless = LyricTypography.isSpaceless(text)
         let spacing: CGFloat = spaceless ? 0 : LyricTypography.exactSpaceWidth
         let pieces = LyricTypography.splitTokens(text)
@@ -181,7 +192,7 @@ private struct StaticLyricLineView: View {
                 Text(piece)
                     .font(LyricTypography.swiftUIFont)
                     .tracking(LyricTypography.tracking)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(ink)
             }
         }
     }
@@ -194,6 +205,7 @@ private struct ActiveLyricLineView: View {
     let liveTime: Double
     let reduceMotion: Bool
     let softened: Bool
+    @Environment(\.colorScheme) private var scheme
 
     private var isSpacelessScript: Bool {
         LyricTypography.isSpaceless(line.text)
@@ -241,19 +253,21 @@ private struct ActiveLyricLineView: View {
 
     @ViewBuilder
     private func wordView(_ text: String, progress: Double) -> some View {
-        let baseOpacity = 0.34
+        let isDark = scheme == .dark
+        let ink = isDark ? Color.white : Color.black
+        let baseOpacity = isDark ? 0.34 : 0.28
         if progress <= 0.001 {
             Text(text)
                 .font(LyricTypography.swiftUIFont)
                 .tracking(LyricTypography.tracking)
-                .foregroundStyle(.white.opacity(baseOpacity))
+                .foregroundStyle(ink.opacity(baseOpacity))
         } else if progress >= 0.999 {
             let glow = softened ? 0.08 : 0.22
             Text(text)
                 .font(LyricTypography.swiftUIFont)
                 .tracking(LyricTypography.tracking)
-                .foregroundStyle(.white)
-                .shadow(color: .white.opacity(glow), radius: 5.5)
+                .foregroundStyle(ink)
+                .shadow(color: isDark ? .white.opacity(glow) : .clear, radius: 5.5)
                 .offset(y: reduceMotion ? 0 : -0.45)
         } else {
             let wave = sin(progress * .pi)
@@ -263,12 +277,12 @@ private struct ActiveLyricLineView: View {
             Text(text)
                 .font(LyricTypography.swiftUIFont)
                 .tracking(LyricTypography.tracking)
-                .foregroundStyle(.white.opacity(baseOpacity))
+                .foregroundStyle(ink.opacity(baseOpacity))
                 .overlay {
                     Text(text)
                         .font(LyricTypography.swiftUIFont)
                         .tracking(LyricTypography.tracking)
-                        .foregroundStyle(.white)
+                        .foregroundStyle(ink)
                         .mask {
                             GeometryReader { geo in
                                 let w = max(1, geo.size.width)
@@ -289,7 +303,7 @@ private struct ActiveLyricLineView: View {
                             }
                         }
                 }
-                .shadow(color: .white.opacity(glow), radius: 7)
+                .shadow(color: isDark ? .white.opacity(glow) : .clear, radius: 7)
                 .scaleEffect(reduceMotion ? 1.0 : (1.0 + 0.018 * wave))
                 .offset(y: lift)
         }
@@ -508,9 +522,12 @@ private struct AppleMusicLyricRow: View {
     let onTap: () -> Void
     let onHoverChanged: (Bool) -> Void
 
+    @Environment(\.colorScheme) private var scheme
     @State private var isPressed = false
 
     var body: some View {
+        let isDark = scheme == .dark
+        let ink = isDark ? Color.white : Color.black
         let pressScale: CGFloat = isPressed && !reduceMotion ? 0.965 : 1.0
 
         Group {
@@ -533,18 +550,21 @@ private struct AppleMusicLyricRow: View {
         .padding(.vertical, 6)
         .background {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(.white.opacity(isPressed ? 0.13 : (isHovered && line.time != nil ? 0.08 : 0)))
+                .fill(ink.opacity(isPressed ? 0.13 : (isHovered && line.time != nil ? 0.08 : 0)))
         }
         .overlay(alignment: .bottomTrailing) {
             if isHovered, let t = line.time {
                 Text(clockText(Int(t.rounded())))
                     .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.72))
+                    .foregroundStyle(ink.opacity(0.78))
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
-                    .background(.black.opacity(0.42), in: Capsule())
+                    .background(
+                        isDark ? Color.black.opacity(0.42) : Color.white.opacity(0.74),
+                        in: Capsule()
+                    )
                     .overlay {
-                        Capsule().strokeBorder(.white.opacity(0.14), lineWidth: 0.5)
+                        Capsule().strokeBorder(ink.opacity(0.14), lineWidth: 0.5)
                     }
                     .padding(.trailing, 6)
                     .padding(.bottom, 4)
@@ -668,13 +688,13 @@ struct AppleMusicLyricsView: View {
         VStack(spacing: 8) {
             Image(systemName: "quote.bubble")
                 .font(.system(size: 24, weight: .medium))
-                .foregroundStyle(.white.opacity(0.32))
+                .foregroundStyle(Color.primary.opacity(0.35))
             Text("Lyrics Unavailable")
                 .font(.system(size: 13.5, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.55))
+                .foregroundStyle(Color.primary.opacity(0.60))
             Text("Time-synced lyrics will appear here when available")
                 .font(.system(size: 11))
-                .foregroundStyle(.white.opacity(0.32))
+                .foregroundStyle(Color.primary.opacity(0.38))
                 .multilineTextAlignment(.center)
         }
         .padding(.horizontal, 28)
@@ -835,12 +855,12 @@ struct AppleMusicLyricsView: View {
                         Text("Sync")
                             .font(.system(size: 11, weight: .semibold))
                     }
-                    .foregroundStyle(.white.opacity(0.92))
+                    .foregroundStyle(Color.primary.opacity(0.92))
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
                     .background(.ultraThinMaterial, in: Capsule())
                     .overlay {
-                        Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.5)
+                        Capsule().strokeBorder(Color.primary.opacity(0.18), lineWidth: 0.5)
                     }
                 }
                 .buttonStyle(.plain)

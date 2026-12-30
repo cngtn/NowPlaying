@@ -15,7 +15,7 @@ private struct TransportPress: ButtonStyle {
         configuration.label
             .background {
                 Circle()
-                    .fill(.white.opacity(configuration.isPressed ? 0.12 : 0))
+                    .fill(Color.primary.opacity(configuration.isPressed ? 0.12 : 0))
                     .frame(width: 52, height: 52)
             }
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.9 : 1)
@@ -84,7 +84,7 @@ private struct SkipGlyph: View {
 }
 
 // Let both secondary controls pick up the glass beneath them.
-private let secondaryControl = Color.white.opacity(0.5)
+private let secondaryControl = Color.primary.opacity(0.5)
 
 // Measured from the full glass reference at 3x, relative to its top edge.
 enum PlayerLayout {
@@ -205,15 +205,21 @@ private struct PlayerLabel: View {
     }
 }
 
+// Explicit ink keeps Core Text masks legible in an inactive panel, too.
+private func playerSecondaryInk(_ scheme: ColorScheme) -> Color {
+    scheme == .dark ? Color(red: 0.92, green: 0.92, blue: 0.96).opacity(0.60) : .black.opacity(0.62)
+}
+
 struct TrackMetadata: View {
+    @Environment(\.colorScheme) private var scheme
     let song: Player.Song
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             PlayerLabel(song.title, weight: .semibold)
-                .foregroundStyle(Color.white)
+                .foregroundStyle(scheme == .dark ? Color.white : .black)
             PlayerLabel(song.artist)
-                .foregroundStyle(Color(red: 0.92, green: 0.92, blue: 0.96).opacity(0.60))
+                .foregroundStyle(playerSecondaryInk(scheme))
         }
     }
 }
@@ -255,6 +261,7 @@ struct PlaybackBars: View {
 // and morphs natively via glassEffectID.
 private struct LiquidGlassTabBar: View {
     @Binding var showLyrics: Bool
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var glassNamespace
     @State private var hoveredTab: Bool?
@@ -287,17 +294,20 @@ private struct LiquidGlassTabBar: View {
         }
         .frame(width: Self.barWidth, height: Self.barHeight)
         .background {
+            let isDark = scheme == .dark
             Capsule()
-                .fill(.black.opacity(0.22))
+                .fill(isDark ? Color.black.opacity(0.22) : Color.black.opacity(0.075))
                 .overlay {
                     Capsule()
-                        .fill(.white.opacity(0.05))
+                        .fill(Color.white.opacity(isDark ? 0.05 : 0.22))
                 }
                 .overlay {
                     Capsule()
                         .strokeBorder(
                             LinearGradient(
-                                colors: [.white.opacity(0.18), .white.opacity(0.05)],
+                                colors: isDark
+                                    ? [.white.opacity(0.18), .white.opacity(0.05)]
+                                    : [.black.opacity(0.10), .white.opacity(0.45)],
                                 startPoint: .top,
                                 endPoint: .bottom
                             ),
@@ -340,9 +350,11 @@ private struct LiquidGlassTabBar: View {
 
     @ViewBuilder
     private func tabItem(title: String, symbol: String, isLyricsTab: Bool) -> some View {
+        let isDark = scheme == .dark
+        let ink = isDark ? Color.white : Color.black
         let isSelected = activeLyrics == isLyricsTab
         let isHovered = hoveredTab == isLyricsTab
-        let fgOpacity = isSelected ? 1.0 : (isHovered ? 0.90 : 0.64)
+        let fgOpacity = isSelected ? (isDark ? 1.0 : 0.92) : (isHovered ? 0.84 : (isDark ? 0.64 : 0.56))
 
         let label = HStack(spacing: 5) {
             Image(systemName: symbol)
@@ -350,7 +362,7 @@ private struct LiquidGlassTabBar: View {
             Text(title)
                 .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
         }
-        .foregroundStyle(Color.white.opacity(fgOpacity))
+        .foregroundStyle(ink.opacity(fgOpacity))
         .frame(width: thumbWidth, height: thumbHeight)
         .contentShape(Capsule())
 
@@ -359,7 +371,7 @@ private struct LiquidGlassTabBar: View {
                 label
                     .glassEffect(
                         .regular
-                            .tint(.white.opacity(isDragging ? 0.22 : 0.14))
+                            .tint(.white.opacity(isDark ? (isDragging ? 0.22 : 0.14) : (isDragging ? 0.68 : 0.50)))
                             .interactive(),
                         in: .capsule
                     )
@@ -396,6 +408,7 @@ private struct MorphingSourceSlot: View, @MainActor Animatable {
     let isHovered: Bool
     let expandedWidth: CGFloat
     var progress: CGFloat
+    @Environment(\.colorScheme) private var scheme
 
     var animatableData: CGFloat {
         get { progress }
@@ -406,6 +419,8 @@ private struct MorphingSourceSlot: View, @MainActor Animatable {
     private static let slotHeight: CGFloat = 15
 
     var body: some View {
+        let isDark = scheme == .dark
+        let ink = isDark ? Color.white : Color.black
         let p = max(0, min(1, progress))
         let width = Self.collapsedWidth + (expandedWidth - Self.collapsedWidth) * p
         // Dissolve label out before capsule narrows so text is never clipped mid-character.
@@ -416,21 +431,28 @@ private struct MorphingSourceSlot: View, @MainActor Animatable {
         let dotScale = isHovered && !isActive ? 1.38 : (0.55 + 0.45 * (1 - p))
 
         let dotColor: Color = {
-            if isActive { return .white }
-            if isHovered { return .white.opacity(0.95) }
-            return session.isPlaying ? Color(red: 0.52, green: 0.94, blue: 0.67).opacity(0.82) : .white.opacity(0.42)
+            if isActive { return ink }
+            if isHovered { return ink.opacity(0.92) }
+            if session.isPlaying {
+                return isDark
+                    ? Color(red: 0.52, green: 0.94, blue: 0.67).opacity(0.82)
+                    : Color(red: 0.10, green: 0.64, blue: 0.30).opacity(0.90)
+            }
+            return ink.opacity(0.42)
         }()
 
         ZStack {
             // Concentric active inner highlight while expanded
             if p > 0.01 {
                 Capsule()
-                    .fill(.white.opacity(0.15 * p))
+                    .fill(isDark ? Color.white.opacity(0.15 * p) : Color.black.opacity(0.08 * p))
                     .overlay {
                         Capsule()
                             .strokeBorder(
                                 LinearGradient(
-                                    colors: [.white.opacity(0.28 * p), .white.opacity(0.06 * p)],
+                                    colors: isDark
+                                        ? [.white.opacity(0.28 * p), .white.opacity(0.06 * p)]
+                                        : [.black.opacity(0.14 * p), .black.opacity(0.04 * p)],
                                     startPoint: .top,
                                     endPoint: .bottom
                                 ),
@@ -446,8 +468,8 @@ private struct MorphingSourceSlot: View, @MainActor Animatable {
                     .frame(width: isActive ? 5.2 : 4.4, height: isActive ? 5.2 : 4.4)
                     .shadow(
                         color: isActive
-                            ? .white.opacity(0.55 * dotOpacity)
-                            : (session.isPlaying ? Color.green.opacity(0.45 * dotOpacity) : .clear),
+                            ? (isDark ? .white.opacity(0.55 * dotOpacity) : .black.opacity(0.18 * dotOpacity))
+                            : (session.isPlaying ? Color.green.opacity(0.40 * dotOpacity) : .clear),
                         radius: isActive ? 3.5 : 2.5
                     )
                     .scaleEffect(dotScale)
@@ -467,12 +489,12 @@ private struct MorphingSourceSlot: View, @MainActor Animatable {
                         .offset(y: -0.3)
                     if session.isPlaying {
                         Circle()
-                            .fill(Color(red: 0.30, green: 0.88, blue: 0.50))
+                            .fill(isDark ? Color(red: 0.30, green: 0.88, blue: 0.50) : Color(red: 0.10, green: 0.66, blue: 0.30))
                             .frame(width: 3.8, height: 3.8)
-                            .shadow(color: .green.opacity(0.65), radius: 2.5)
+                            .shadow(color: .green.opacity(isDark ? 0.65 : 0.30), radius: 2.5)
                     }
                 }
-                .foregroundStyle(.white.opacity(0.96))
+                .foregroundStyle(ink.opacity(0.95))
                 .fixedSize()
                 .scaleEffect(labelScale)
                 .blur(radius: labelBlur)
@@ -490,6 +512,7 @@ private struct MorphingSourceSlot: View, @MainActor Animatable {
 // and stays completely hidden whenever fewer than 2 media sources are active.
 struct FloatingSourcePageControl: View {
     let scene: NowPlayingScene
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hoveredSource: MediaSource?
     @State private var isHoveringPill = false
@@ -506,9 +529,10 @@ struct FloatingSourcePageControl: View {
     }
 
     var body: some View {
+        let isDark = scheme == .dark
         let sessions = scene.player.activeSessions
         let activeSource = scene.player.source
-        let pillOpacity: Double = (isHoveringPill || showActiveLabel) ? 1.0 : 0.45
+        let pillOpacity: Double = (isHoveringPill || showActiveLabel) ? 1.0 : (isDark ? 0.45 : 0.62)
 
         if sessions.count > 1 {
             HStack(spacing: 3) {
@@ -565,7 +589,7 @@ struct FloatingSourcePageControl: View {
             .padding(2.5)
             .glassEffect(
                 .regular
-                    .tint(.black.opacity(0.22))
+                    .tint(isDark ? .black.opacity(0.22) : .white.opacity(0.38))
                     .interactive(),
                 in: .capsule
             )
@@ -573,7 +597,9 @@ struct FloatingSourcePageControl: View {
                 Capsule()
                     .strokeBorder(
                         LinearGradient(
-                            colors: [.white.opacity(0.20), .white.opacity(0.05)],
+                            colors: isDark
+                                ? [.white.opacity(0.20), .white.opacity(0.05)]
+                                : [.black.opacity(0.12), .black.opacity(0.04)],
                             startPoint: .top,
                             endPoint: .bottom
                         ),
@@ -581,7 +607,7 @@ struct FloatingSourcePageControl: View {
                     )
                     .allowsHitTesting(false)
             }
-            .shadow(color: .black.opacity(0.24), radius: 6, y: 1.5)
+            .shadow(color: .black.opacity(isDark ? 0.24 : 0.12), radius: 6, y: 1.5)
             .opacity(pillOpacity)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: pillOpacity)
             .onHover { hovering in
@@ -634,12 +660,11 @@ struct FloatingSourcePageControl: View {
 }
 
 struct NowPlaying: View {
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @GestureState private var dragging = false
     @State private var pulse = 0
     let scene: NowPlayingScene
-    private let primary = Color.white
-    private let secondary = Color(red: 0.92, green: 0.92, blue: 0.96).opacity(0.60)
 
     private var scrubber: some View {
         let player = scene.player
@@ -650,10 +675,10 @@ struct NowPlaying: View {
                 .offset(y: -0.5)
                 .frame(width: 40, alignment: .trailing)
             Capsule()
-                .fill(.white.opacity(0.14))
+                .fill(Color.primary.opacity(0.14))
                 .overlay(alignment: .leading) {
                     Rectangle()
-                        .fill(dragging ? .white : secondary)
+                        .fill(dragging ? Color.primary : playerSecondaryInk(scheme))
                         .frame(width: PlayerLayout.railWidth * fraction)
                 }
                 .clipShape(Capsule())
@@ -688,7 +713,7 @@ struct NowPlaying: View {
                 .offset(x: 0.5, y: -0.5)
                 .frame(width: 48, alignment: .leading)
         }
-        .foregroundStyle(secondary)
+        .foregroundStyle(playerSecondaryInk(scheme))
         .frame(width: PlayerLayout.width, height: 26)
     }
 
@@ -703,7 +728,7 @@ struct NowPlaying: View {
         Button(action: action) {
             glyph()
                 .frame(width: width, height: height)
-                .foregroundStyle(muted ? secondaryControl : primary)
+                .foregroundStyle(muted ? secondaryControl : .primary)
                 .frame(width: PlayerLayout.width / 5, height: 52)
                 .contentShape(Rectangle())
         }
@@ -803,7 +828,7 @@ struct NowPlaying: View {
                         if !player.hasLivePlaylistQueue {
                             Text("Recently Played · Streaming Up Next isn't exposed by \(player.source.rawValue)")
                                 .font(.system(size: 11))
-                                .foregroundStyle(.white.opacity(0.45))
+                                .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         }
                         ScrollView {

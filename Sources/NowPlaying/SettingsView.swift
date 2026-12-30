@@ -28,18 +28,21 @@ import SwiftUI
         win.styleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
         win.titlebarAppearsTransparent = true
         win.titleVisibility = .hidden
+        win.titlebarSeparatorStyle = .none
         win.isMovableByWindowBackground = true
-        win.backgroundColor = .clear
-        win.isOpaque = false
-        win.appearance = NSAppearance(named: .darkAqua)
+        win.appearance = scene.settings.panelAppearance.nsAppearance
         win.isReleasedWhenClosed = false
-        win.setContentSize(NSSize(width: 520, height: 540))
+        win.setContentSize(NSSize(width: 520, height: 576))
         win.center()
         win.delegate = self
         self.window = win
 
         NSApp.activate(ignoringOtherApps: true)
         win.makeKeyAndOrderFront(nil)
+    }
+
+    func applyAppearance(_ appearance: PanelAppearance) {
+        window?.appearance = appearance.nsAppearance
     }
 
     var isVisible: Bool { window?.isVisible == true }
@@ -80,6 +83,7 @@ private enum SettingsTab: Int, CaseIterable, Identifiable {
 
 private struct SettingsLiquidTabBar: View {
     @Binding var selection: SettingsTab
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var glassNamespace
     @State private var hoveredTab: SettingsTab?
@@ -109,17 +113,20 @@ private struct SettingsLiquidTabBar: View {
         }
         .frame(width: totalWidth, height: Self.barHeight)
         .background {
+            let isDark = scheme == .dark
             Capsule()
-                .fill(.black.opacity(0.24))
+                .fill(isDark ? Color.black.opacity(0.24) : Color.black.opacity(0.075))
                 .overlay {
                     Capsule()
-                        .fill(.white.opacity(0.05))
+                        .fill(Color.white.opacity(isDark ? 0.05 : 0.22))
                 }
                 .overlay {
                     Capsule()
                         .strokeBorder(
                             LinearGradient(
-                                colors: [.white.opacity(0.18), .white.opacity(0.05)],
+                                colors: isDark
+                                    ? [.white.opacity(0.18), .white.opacity(0.05)]
+                                    : [.black.opacity(0.10), .white.opacity(0.45)],
                                 startPoint: .top,
                                 endPoint: .bottom
                             ),
@@ -168,9 +175,11 @@ private struct SettingsLiquidTabBar: View {
 
     @ViewBuilder
     private func tabView(_ tab: SettingsTab) -> some View {
+        let isDark = scheme == .dark
+        let ink = isDark ? Color.white : Color.black
         let isSelected = activeTab == tab
         let isHovered = hoveredTab == tab
-        let fgOpacity = isSelected ? 1.0 : (isHovered ? 0.90 : 0.62)
+        let fgOpacity = isSelected ? (isDark ? 1.0 : 0.92) : (isHovered ? 0.84 : (isDark ? 0.62 : 0.56))
 
         let label = HStack(spacing: 5) {
             Image(systemName: tab.symbol)
@@ -178,7 +187,7 @@ private struct SettingsLiquidTabBar: View {
             Text(tab.title)
                 .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
         }
-        .foregroundStyle(Color.white.opacity(fgOpacity))
+        .foregroundStyle(ink.opacity(fgOpacity))
         .frame(width: Self.tabWidth, height: Self.barHeight - Self.inset * 2)
         .contentShape(Capsule())
 
@@ -187,7 +196,7 @@ private struct SettingsLiquidTabBar: View {
                 label
                     .glassEffect(
                         .regular
-                            .tint(.white.opacity(isDragging ? 0.22 : 0.14))
+                            .tint(.white.opacity(isDark ? (isDragging ? 0.22 : 0.14) : (isDragging ? 0.72 : 0.55)))
                             .interactive(),
                         in: .capsule
                     )
@@ -220,6 +229,7 @@ private struct GlassSettingsSection<Content: View>: View {
     let title: String
     let footer: String?
     @ViewBuilder let content: Content
+    @Environment(\.colorScheme) private var scheme
 
     init(_ title: String, footer: String? = nil, @ViewBuilder content: () -> Content) {
         self.title = title
@@ -228,23 +238,27 @@ private struct GlassSettingsSection<Content: View>: View {
     }
 
     var body: some View {
+        let isDark = scheme == .dark
+        let ink = isDark ? Color.white : Color.black
         VStack(alignment: .leading, spacing: 7) {
             Text(title)
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.54))
+                .foregroundStyle(ink.opacity(isDark ? 0.54 : 0.58))
                 .padding(.leading, 12)
 
             VStack(spacing: 0) {
                 content
             }
             .background {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(.white.opacity(0.055))
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(isDark ? Color.white.opacity(0.055) : Color.white.opacity(0.55))
                     .overlay {
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
                             .strokeBorder(
                                 LinearGradient(
-                                    colors: [.white.opacity(0.15), .white.opacity(0.04)],
+                                    colors: isDark
+                                        ? [.white.opacity(0.15), .white.opacity(0.04)]
+                                        : [.black.opacity(0.09), .black.opacity(0.04)],
                                     startPoint: .top,
                                     endPoint: .bottom
                                 ),
@@ -252,12 +266,12 @@ private struct GlassSettingsSection<Content: View>: View {
                             )
                     }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
 
             if let footer {
                 Text(footer)
                     .font(.system(size: 11))
-                    .foregroundStyle(.white.opacity(0.42))
+                    .foregroundStyle(ink.opacity(isDark ? 0.42 : 0.52))
                     .padding(.horizontal, 12)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -267,10 +281,11 @@ private struct GlassSettingsSection<Content: View>: View {
 
 private struct GlassDivider: View {
     var inset: CGFloat = 14
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         Rectangle()
-            .fill(.white.opacity(0.075))
+            .fill(scheme == .dark ? Color.white.opacity(0.075) : Color.black.opacity(0.08))
             .frame(height: 0.5)
             .padding(.leading, inset)
     }
@@ -280,26 +295,29 @@ private struct GlassToggleRow: View {
     let title: String
     var subtitle: String? = nil
     var icon: String? = nil
-    var iconTint: Color = .white.opacity(0.82)
+    var iconTint: Color = .primary
     @Binding var isOn: Bool
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
+        let isDark = scheme == .dark
+        let ink = isDark ? Color.white : Color.black
         HStack(spacing: 11) {
             if let icon {
                 Image(systemName: icon)
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(iconTint)
                     .frame(width: 26, height: 26)
-                    .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .background(ink.opacity(isDark ? 0.08 : 0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.94))
+                    .foregroundStyle(ink.opacity(0.92))
                 if let subtitle {
                     Text(subtitle)
                         .font(.system(size: 11))
-                        .foregroundStyle(.white.opacity(0.46))
+                        .foregroundStyle(ink.opacity(isDark ? 0.46 : 0.56))
                         .lineLimit(2)
                 }
             }
@@ -317,13 +335,17 @@ private struct GlassToggleRow: View {
 private struct GlassActionPill: View {
     let title: String
     var icon: String? = nil
-    var tint: Color = .white.opacity(0.12)
-    var foreground: Color = .white.opacity(0.92)
+    var tint: Color? = nil
+    var foreground: Color? = nil
     let action: () -> Void
 
+    @Environment(\.colorScheme) private var scheme
     @State private var isHovered = false
 
     var body: some View {
+        let isDark = scheme == .dark
+        let resolvedTint = tint ?? (isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.06))
+        let resolvedForeground = foreground ?? (isDark ? Color.white.opacity(0.92) : Color.black.opacity(0.88))
         Button(action: action) {
             HStack(spacing: 5) {
                 if let icon {
@@ -333,13 +355,13 @@ private struct GlassActionPill: View {
                 Text(title)
                     .font(.system(size: 12, weight: .medium))
             }
-            .foregroundStyle(foreground)
+            .foregroundStyle(resolvedForeground)
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
             .contentShape(Capsule())
             .glassEffect(
                 .regular
-                    .tint(isHovered ? tint.opacity(1.4) : tint)
+                    .tint(isHovered ? resolvedTint.opacity(1.4) : resolvedTint)
                     .interactive(),
                 in: .capsule
             )
@@ -354,10 +376,13 @@ private struct GlassInlineSegmented<Option: Hashable & Identifiable>: View {
     let label: (Option) -> String
     @Binding var selection: Option
 
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var pillNS
 
     var body: some View {
+        let isDark = scheme == .dark
+        let ink = isDark ? Color.white : Color.black
         GlassEffectContainer(spacing: 0) {
             HStack(spacing: 2) {
                 ForEach(options) { option in
@@ -369,14 +394,19 @@ private struct GlassInlineSegmented<Option: Hashable & Identifiable>: View {
                     } label: {
                         let text = Text(label(option))
                             .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
-                            .foregroundStyle(.white.opacity(isSelected ? 0.96 : 0.56))
-                            .padding(.horizontal, 10)
+                            .foregroundStyle(ink.opacity(isSelected ? 0.95 : 0.56))
+                            .padding(.horizontal, options.count >= 4 ? 8.5 : 10)
                             .padding(.vertical, 4.5)
                             .contentShape(Capsule())
 
                         if isSelected {
                             text
-                                .glassEffect(.regular.tint(.white.opacity(0.14)).interactive(), in: .capsule)
+                                .glassEffect(
+                                    .regular
+                                        .tint(.white.opacity(isDark ? 0.14 : 0.62))
+                                        .interactive(),
+                                    in: .capsule
+                                )
                                 .glassEffectID("inlinePill", in: pillNS)
                         } else {
                             text
@@ -389,9 +419,9 @@ private struct GlassInlineSegmented<Option: Hashable & Identifiable>: View {
         }
         .background {
             Capsule()
-                .fill(.black.opacity(0.24))
+                .fill(isDark ? Color.black.opacity(0.24) : Color.black.opacity(0.075))
                 .overlay {
-                    Capsule().strokeBorder(.white.opacity(0.12), lineWidth: 0.5)
+                    Capsule().strokeBorder(isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.10), lineWidth: 0.5)
                 }
         }
     }
@@ -400,22 +430,25 @@ private struct GlassInlineSegmented<Option: Hashable & Identifiable>: View {
 private struct KeycapBadge: View {
     let key: String
     let label: String
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
+        let isDark = scheme == .dark
+        let ink = isDark ? Color.white : Color.black
         HStack(spacing: 5) {
             Text(key)
                 .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                .foregroundStyle(.white.opacity(0.92))
+                .foregroundStyle(ink.opacity(0.90))
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2.5)
-                .background(.white.opacity(0.11), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                .background(ink.opacity(isDark ? 0.11 : 0.07), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                 .overlay {
                     RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .strokeBorder(.white.opacity(0.16), lineWidth: 0.5)
+                        .strokeBorder(ink.opacity(0.16), lineWidth: 0.5)
                 }
             Text(label)
                 .font(.system(size: 11))
-                .foregroundStyle(.white.opacity(0.55))
+                .foregroundStyle(ink.opacity(0.56))
         }
     }
 }
@@ -424,68 +457,70 @@ private struct KeycapBadge: View {
 
 private struct SettingsRootView: View {
     let scene: NowPlayingScene
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selectedTab: SettingsTab = .general
     @State private var cacheCleared = false
 
+    private var isDark: Bool { scheme == .dark }
+    private var ink: Color { isDark ? .white : .black }
+
     var body: some View {
         let palette = scene.player.currentPalette
 
-        ZStack(alignment: .top) {
-            // Subtle dark Liquid Glass window surface with faint track palette ambience.
+        VStack(spacing: 0) {
+            // Unified transparent titlebar header hosting the Liquid Glass floating tab bar.
+            HStack {
+                Spacer()
+                SettingsLiquidTabBar(selection: $selectedTab)
+                Spacer()
+            }
+            .padding(.top, 12)
+            .padding(.bottom, 12)
+
+            ScrollView {
+                VStack(spacing: 15) {
+                    switch selectedTab {
+                    case .general:
+                        generalTab
+                    case .media:
+                        mediaTab
+                    case .appearance:
+                        appearanceTab
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 2)
+                .padding(.bottom, 18)
+            }
+            .scrollIndicators(.hidden)
+            .scrollEdgeEffectStyle(.soft, for: .all)
+            .id(selectedTab)
+            .transition(.opacity)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: selectedTab)
+        }
+        .frame(width: 520, height: 576)
+        .ignoresSafeArea(edges: .top)
+        .containerBackground(for: .window) {
+            // Native window background preserves symmetric macOS 26 4-corner masking & specular rim.
             ZStack {
                 Rectangle().fill(.ultraThinMaterial)
-                Color.black.opacity(0.32)
+                isDark ? Color.black.opacity(0.28) : Color.white.opacity(0.36)
 
                 Ellipse()
-                    .fill(palette.primary.opacity(0.16))
+                    .fill(palette.primary.opacity(isDark ? 0.16 : 0.12))
                     .frame(width: 340, height: 180)
-                    .offset(x: -90, y: -210)
+                    .offset(x: -90, y: -220)
                     .blur(radius: 64)
 
                 Ellipse()
-                    .fill(palette.secondary.opacity(0.14))
+                    .fill(palette.secondary.opacity(isDark ? 0.14 : 0.10))
                     .frame(width: 320, height: 170)
-                    .offset(x: 110, y: -190)
+                    .offset(x: 110, y: -200)
                     .blur(radius: 68)
             }
-            .ignoresSafeArea()
             .animation(.easeInOut(duration: 0.8), value: palette)
-
-            VStack(spacing: 0) {
-                // Unified transparent titlebar header hosting the Liquid Glass floating tab bar.
-                HStack {
-                    Spacer()
-                    SettingsLiquidTabBar(selection: $selectedTab)
-                    Spacer()
-                }
-                .padding(.top, 14)
-                .padding(.bottom, 14)
-
-                ScrollView {
-                    VStack(spacing: 16) {
-                        switch selectedTab {
-                        case .general:
-                            generalTab
-                        case .media:
-                            mediaTab
-                        case .appearance:
-                            appearanceTab
-                        }
-                    }
-                    .padding(.horizontal, 20)
-                    .padding(.top, 2)
-                    .padding(.bottom, 22)
-                }
-                .scrollIndicators(.hidden)
-                .id(selectedTab)
-                .transition(.opacity)
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: selectedTab)
-            }
         }
-        .frame(width: 520, height: 540)
-        .ignoresSafeArea(edges: .top)
-        .environment(\.colorScheme, .dark)
     }
 
     // MARK: - General Tab
@@ -574,17 +609,17 @@ private struct SettingsRootView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("NowPlaying \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.1.0")")
                             .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.88))
+                            .foregroundStyle(ink.opacity(0.88))
                         Text("Liquid Glass Menu Bar · Powered by Portal")
                             .font(.system(size: 11))
-                            .foregroundStyle(.white.opacity(0.42))
+                            .foregroundStyle(ink.opacity(isDark ? 0.42 : 0.52))
                     }
                     Spacer()
                     GlassActionPill(
                         title: "Quit NowPlaying",
                         icon: "power",
-                        tint: .red.opacity(0.24),
-                        foreground: Color(red: 1.0, green: 0.62, blue: 0.62)
+                        tint: .red.opacity(isDark ? 0.24 : 0.14),
+                        foreground: isDark ? Color(red: 1.0, green: 0.62, blue: 0.62) : Color(red: 0.78, green: 0.14, blue: 0.14)
                     ) {
                         NSApp.terminate(nil)
                     }
@@ -615,23 +650,23 @@ private struct SettingsRootView: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(player.song.title)
                             .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(ink)
                             .lineLimit(1)
 
                         HStack(spacing: 6) {
                             Circle()
-                                .fill(player.playing ? Color.green : Color.white.opacity(0.35))
+                                .fill(player.playing ? Color.green : ink.opacity(0.35))
                                 .frame(width: 6, height: 6)
                             Text(statusSubtitle)
                                 .font(.system(size: 11.5))
-                                .foregroundStyle(.white.opacity(0.58))
+                                .foregroundStyle(ink.opacity(0.60))
                                 .lineLimit(1)
                         }
 
                         if lyricsCount > 0 {
                             Text(syncedLyrics ? "Synced lyrics · \(lyricsCount) lines" : "Plain lyrics · \(lyricsCount) lines")
                                 .font(.system(size: 10.5, weight: .medium))
-                                .foregroundStyle(.white.opacity(0.45))
+                                .foregroundStyle(ink.opacity(0.48))
                         }
                     }
                     Spacer(minLength: 8)
@@ -648,7 +683,7 @@ private struct SettingsRootView: View {
                         HStack {
                             Text("Active Media Sessions")
                                 .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(.white.opacity(0.55))
+                                .foregroundStyle(ink.opacity(0.55))
                             Spacer()
                             if scene.settings.preferredSource != nil {
                                 Button("Auto") {
@@ -657,7 +692,7 @@ private struct SettingsRootView: View {
                                 }
                                 .buttonStyle(.plain)
                                 .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(.white.opacity(0.65))
+                                .foregroundStyle(ink.opacity(0.68))
                             }
                         }
                         ScrollView(.horizontal) {
@@ -667,8 +702,10 @@ private struct SettingsRootView: View {
                                     GlassActionPill(
                                         title: session.source.rawValue,
                                         icon: session.source.symbolName,
-                                        tint: isSelected ? .white.opacity(0.24) : .white.opacity(0.08),
-                                        foreground: .white.opacity(isSelected ? 1.0 : 0.72)
+                                        tint: isSelected
+                                            ? ink.opacity(isDark ? 0.24 : 0.14)
+                                            : ink.opacity(isDark ? 0.08 : 0.05),
+                                        foreground: ink.opacity(isSelected ? 1.0 : 0.72)
                                     ) {
                                         scene.selectSource(session.source)
                                     }
@@ -774,12 +811,33 @@ private struct SettingsRootView: View {
             GlassSettingsSection("Menu Bar & Panel") {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
+                        Text("Panel theme")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(ink.opacity(0.92))
+                        Text("Follow macOS appearance or pin Light / Dark")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ink.opacity(isDark ? 0.46 : 0.56))
+                    }
+                    Spacer(minLength: 10)
+                    GlassInlineSegmented(
+                        options: PanelAppearance.allCases,
+                        label: { $0.label },
+                        selection: $settings.panelAppearance
+                    )
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+
+                GlassDivider(inset: 14)
+
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
                         Text("Menu bar icon")
                             .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.94))
+                            .foregroundStyle(ink.opacity(0.92))
                         Text("Live artwork or minimal template glyph")
                             .font(.system(size: 11))
-                            .foregroundStyle(.white.opacity(0.46))
+                            .foregroundStyle(ink.opacity(isDark ? 0.46 : 0.56))
                     }
                     Spacer(minLength: 10)
                     GlassInlineSegmented(
@@ -795,12 +853,33 @@ private struct SettingsRootView: View {
 
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
+                        Text("Collapse pill")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(ink.opacity(0.92))
+                        Text("Active menu bar highlight tint")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ink.opacity(isDark ? 0.46 : 0.56))
+                    }
+                    Spacer(minLength: 10)
+                    GlassInlineSegmented(
+                        options: MenuBarPillStyle.allCases,
+                        label: { $0.label },
+                        selection: $settings.menuBarPillStyle
+                    )
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+
+                GlassDivider(inset: 14)
+
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
                         Text("Default expanded tab")
                             .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.94))
+                            .foregroundStyle(ink.opacity(0.92))
                         Text("Shown first when expanding the panel")
                             .font(.system(size: 11))
-                            .foregroundStyle(.white.opacity(0.46))
+                            .foregroundStyle(ink.opacity(isDark ? 0.46 : 0.56))
                     }
                     Spacer(minLength: 10)
                     GlassInlineSegmented(
@@ -826,7 +905,7 @@ private struct SettingsRootView: View {
                 if outputs.devices.isEmpty {
                     Text("No CoreAudio output devices detected")
                         .font(.system(size: 12.5))
-                        .foregroundStyle(.white.opacity(0.48))
+                        .foregroundStyle(ink.opacity(0.50))
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 12)
@@ -839,24 +918,24 @@ private struct SettingsRootView: View {
                             HStack(spacing: 11) {
                                 Image(systemName: device.symbolName)
                                     .font(.system(size: 12.5, weight: .semibold))
-                                    .foregroundStyle(isActive ? .white : .white.opacity(0.66))
+                                    .foregroundStyle(isActive ? ink : ink.opacity(0.66))
                                     .frame(width: 26, height: 26)
                                     .background(
-                                        isActive ? .white.opacity(0.16) : .white.opacity(0.06),
+                                        isActive ? ink.opacity(isDark ? 0.16 : 0.11) : ink.opacity(0.06),
                                         in: RoundedRectangle(cornerRadius: 7, style: .continuous)
                                     )
                                 Text(device.name)
                                     .font(.system(size: 13, weight: isActive ? .semibold : .regular))
-                                    .foregroundStyle(.white.opacity(isActive ? 0.98 : 0.78))
+                                    .foregroundStyle(ink.opacity(isActive ? 0.96 : 0.76))
                                     .lineLimit(1)
                                 Spacer()
                                 if isActive {
                                     Image(systemName: "checkmark")
                                         .font(.system(size: 11.5, weight: .bold))
-                                        .foregroundStyle(.white)
+                                        .foregroundStyle(ink)
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 4)
-                                        .background(.white.opacity(0.14), in: Capsule())
+                                        .background(ink.opacity(isDark ? 0.14 : 0.10), in: Capsule())
                                 }
                             }
                             .padding(.horizontal, 14)

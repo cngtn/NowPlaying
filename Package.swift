@@ -10,7 +10,7 @@ let package = Package(
         .executable(name: "NowPlaying", targets: ["NowPlaying"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/Aeastr/Portal.git", branch: "main"),
+        .package(url: "https://github.com/Aeastr/Portal.git", from: "7.3.0"),
     ],
     targets: [
         .executableTarget(

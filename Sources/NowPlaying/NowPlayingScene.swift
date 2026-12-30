@@ -8,6 +8,7 @@ import SwiftUI
     var glyphNamespace: Namespace.ID?
     var glyph = Handoff()
     var sourceTint = Color.white
+    var menuBarDark = true
     @ObservationIgnored weak var checkedGlyph: NSView?
     var reveal = 0.0
     var expansion = 0.0
@@ -138,7 +139,7 @@ struct WaveformMenu: View {
                 .keyboardShortcut("q")
         } label: {
             PlaybackBars(playing: scene.player.playing && scene.reveal > 0)
-                .foregroundStyle(.white.opacity(0.25))
+                .foregroundStyle(Color.primary.opacity(0.35))
                 .frame(width: 34, height: 34)
                 .contentShape(Rectangle())
         }
@@ -168,12 +169,11 @@ struct Card: View {
                 .padding(.bottom, scene.expansion > 0.5 ? 9 : 4)
                 .zIndex(3)
         }
-        .clipped()
+        .clipShape(RoundedRectangle(cornerRadius: 23.5, style: .continuous))
         .buttonStyle(.plain)
-        .foregroundStyle(.white)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 23.5))
+        .foregroundStyle(.primary)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 23.5, style: .continuous))
         .scaleEffect(0.06 + 0.94 * progress, anchor: .top)
         .opacity(min(1, progress * 1.35))
-        .environment(\.colorScheme, .dark)
     }
 }

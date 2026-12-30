@@ -552,6 +552,7 @@ struct ArtworkPalette: Equatable, Sendable {
 struct Cover: View {
     let size: Double
     var artwork: NSImage? = nil
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         Group {
@@ -563,16 +564,15 @@ struct Cover: View {
             } else {
                 ZStack {
                     LinearGradient(
-                        colors: [
-                            Color.white.opacity(0.14),
-                            Color.white.opacity(0.05),
-                        ],
+                        colors: scheme == .dark
+                            ? [Color.white.opacity(0.14), Color.white.opacity(0.05)]
+                            : [Color.black.opacity(0.09), Color.black.opacity(0.04)],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
                     Image(systemName: "music.note")
                         .font(.system(size: max(10, size * 0.42), weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.55))
+                        .foregroundStyle(scheme == .dark ? Color.white.opacity(0.55) : Color.black.opacity(0.50))
                 }
             }
         }

@@ -1,6 +1,30 @@
 import AppKit
 import Foundation
 
+enum PanelAppearance: String, CaseIterable, Identifiable, Sendable {
+    case system = "system"
+    case light = "light"
+    case dark = "dark"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .system: "System"
+        case .light: "Light"
+        case .dark: "Dark"
+        }
+    }
+
+    var nsAppearance: NSAppearance? {
+        switch self {
+        case .system: nil
+        case .light: NSAppearance(named: .aqua)
+        case .dark: NSAppearance(named: .darkAqua)
+        }
+    }
+}
+
 enum MenuBarIconStyle: String, CaseIterable, Identifiable, Sendable {
     case artwork = "artwork"
     case symbol = "symbol"
@@ -10,6 +34,24 @@ enum MenuBarIconStyle: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .artwork: "Album Artwork"
         case .symbol: "Minimal Music Note"
+        }
+    }
+}
+
+enum MenuBarPillStyle: String, CaseIterable, Identifiable, Sendable {
+    case frosted = "frosted"
+    case accent = "accent"
+    case artwork = "artwork"
+    case glass = "glass"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .frosted: "Frosted"
+        case .accent: "Accent"
+        case .artwork: "Artwork"
+        case .glass: "Glass"
         }
     }
 }
@@ -137,9 +179,23 @@ enum LaunchAtLoginManager {
         didSet { defaults.set(defaultTab.rawValue, forKey: Keys.defaultTab) }
     }
 
+    var panelAppearance: PanelAppearance {
+        didSet {
+            defaults.set(panelAppearance.rawValue, forKey: Keys.panelAppearance)
+            onAppearanceChange?()
+        }
+    }
+
     var menuBarStyle: MenuBarIconStyle {
         didSet {
             defaults.set(menuBarStyle.rawValue, forKey: Keys.menuBarStyle)
+            onAppearanceChange?()
+        }
+    }
+
+    var menuBarPillStyle: MenuBarPillStyle {
+        didSet {
+            defaults.set(menuBarPillStyle.rawValue, forKey: Keys.menuBarPillStyle)
             onAppearanceChange?()
         }
     }
@@ -215,7 +271,9 @@ enum LaunchAtLoginManager {
         static let enableKeyboardShortcuts = "settings.enableKeyboardShortcuts"
         static let startExpanded = "settings.startExpanded"
         static let defaultTab = "settings.defaultTab"
+        static let panelAppearance = "settings.panelAppearance"
         static let menuBarStyle = "settings.menuBarStyle"
+        static let menuBarPillStyle = "settings.menuBarPillStyleV2"
         static let syncMusic = "settings.syncMusic"
         static let syncSpotify = "settings.syncSpotify"
         static let syncBrowsers = "settings.syncBrowsers"
@@ -232,7 +290,9 @@ enum LaunchAtLoginManager {
             Keys.enableKeyboardShortcuts: true,
             Keys.startExpanded: false,
             Keys.defaultTab: DefaultExpandedTab.queue.rawValue,
+            Keys.panelAppearance: PanelAppearance.system.rawValue,
             Keys.menuBarStyle: MenuBarIconStyle.artwork.rawValue,
+            Keys.menuBarPillStyle: MenuBarPillStyle.frosted.rawValue,
             Keys.syncMusic: true,
             Keys.syncSpotify: true,
             Keys.syncBrowsers: true,
@@ -248,7 +308,9 @@ enum LaunchAtLoginManager {
         enableKeyboardShortcuts = defaults.bool(forKey: Keys.enableKeyboardShortcuts)
         startExpanded = defaults.bool(forKey: Keys.startExpanded)
         defaultTab = DefaultExpandedTab(rawValue: defaults.string(forKey: Keys.defaultTab) ?? "") ?? .queue
+        panelAppearance = PanelAppearance(rawValue: defaults.string(forKey: Keys.panelAppearance) ?? "") ?? .system
         menuBarStyle = MenuBarIconStyle(rawValue: defaults.string(forKey: Keys.menuBarStyle) ?? "") ?? .artwork
+        menuBarPillStyle = MenuBarPillStyle(rawValue: defaults.string(forKey: Keys.menuBarPillStyle) ?? "") ?? .frosted
         syncMusic = defaults.bool(forKey: Keys.syncMusic)
         syncSpotify = defaults.bool(forKey: Keys.syncSpotify)
         syncBrowsers = defaults.bool(forKey: Keys.syncBrowsers)
